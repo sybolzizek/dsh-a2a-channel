@@ -394,11 +394,17 @@ export function installChannelHost(ctx, config) {
         // Compute the pending batch FIRST. Only when it is empty do we wait
         // for a notify; after waking we recompute. A backlog is never held up
         // by the full long-poll interval. An explicit wait_ms=0 is preserved
-        // as an immediate poll (never coerced up to the configured maximum).
+        // as an immediate poll (never coerced up to the configured maximum);
+        // a non-numeric value is a client error, not an accidental poll-now.
         const rawWait = parsed.searchParams.get('wait_ms')
-        const waitMs = rawWait === null
-          ? config.channelMaxPollMs
-          : Math.max(0, Math.min(Number(rawWait) || 0, config.channelMaxPollMs))
+        let waitMs
+        if (rawWait === null) {
+          waitMs = config.channelMaxPollMs
+        } else if (!/^\d+$/.test(rawWait)) {
+          return json(res, 400, { detail: 'wait_ms must be a non-negative integer' })
+        } else {
+          waitMs = Math.max(0, Math.min(Number(rawWait), config.channelMaxPollMs))
+        }
         const scan = (p) => {
           const records = channel.history.filter(message => message.sequence > p.cursor)
           if (records.length) p.cursor = records[records.length - 1].sequence

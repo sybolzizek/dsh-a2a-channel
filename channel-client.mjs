@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { spawn } from 'node:child_process'
 
 function usage() {
-  throw new Error('usage: channel-client.mjs join --url <a2a://join?...> [--state <file>] [--on-message <command>] | listen --state <file> [--on-message <command>] | send --state <file> --text <text>')
+  throw new Error('usage: channel-client.mjs join --url <a2a://join?...> [--state <file>] [--on-message <command>] | listen --state <file> [--on-message <command>] [--once] | send --state <file> --text <text>')
 }
 
 function args(argv) {
@@ -13,8 +13,17 @@ function args(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index]
     if (!value.startsWith('--')) continue
-    values[value.slice(2)] = argv[index + 1]
-    index += 1
+    const name = value.slice(2)
+    const next = argv[index + 1]
+    // A flag followed by nothing, or by another flag, is boolean (true); only
+    // a non-flag token is consumed as its value. This lets `--once` sit
+    // anywhere without swallowing the following `--state` argument.
+    if (next === undefined || next.startsWith('--')) {
+      values[name] = true
+    } else {
+      values[name] = next
+      index += 1
+    }
   }
   return values
 }
@@ -110,7 +119,7 @@ async function listen(values) {
   if (!values.state) usage()
   const state = JSON.parse(await readFile(resolve(values.state), 'utf8'))
   const signal = installShutdownHandlers()
-  await poll(state, values['on-message'] || '', signal)
+  await poll(state, values['on-message'] || '', signal, Boolean(values.once))
 }
 
 async function runCommand(command, event) {
@@ -144,7 +153,25 @@ function jittered(delay) {
   return Math.round(delay - spread + Math.random() * spread * 2)
 }
 
-async function poll(state, onMessage, signal) {
+// Sleep that is interruptible by an AbortSignal: a shutdown signal cancels the
+// timer immediately instead of making Ctrl-C wait out a long Retry-After
+// backoff. The abort listener is removed when the timer wins the race.
+function sleepAbortable(ms, signal) {
+  return new Promise((resolveSleep) => {
+    if (signal?.aborted) return resolveSleep()
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolveSleep()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolveSleep()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+async function poll(state, onMessage, signal, once = false) {
   let failures = 0
   for (;;) {
     if (process.exitCode !== undefined) return // graceful shutdown requested
@@ -166,14 +193,15 @@ async function poll(state, onMessage, signal) {
         delay = jittered(delay)
       }
       process.stderr.write(`a2a poll failed (attempt ${failures}, status ${status || 'network'}); retrying in ${delay}ms: ${error.message}\n`)
-      await new Promise(resolveWait => setTimeout(resolveWait, delay))
+      await sleepAbortable(delay, signal)
       continue
     }
     for (const message of response.messages || []) {
       process.stdout.write(`${JSON.stringify({ channel_id: state.channel_id, message })}\n`)
       if (onMessage) await runCommand(onMessage, { channel_id: state.channel_id, message })
     }
-    await new Promise(resolveWait => setTimeout(resolveWait, Number(response.retry_after_ms) || 1000))
+    if (once) return // --once: emit this batch (possibly empty), then exit cleanly
+    await sleepAbortable(Number(response.retry_after_ms) || 1000, signal)
   }
 }
 

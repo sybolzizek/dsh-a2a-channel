@@ -100,15 +100,25 @@ async function join(values) {
   })
   const stateFile = resolve(values.state || defaultStateFile(joined.channel_id))
   const state = {
-    version: 1,
+    version: 2,
     channel_id: joined.channel_id,
     channel_secret: joined.channel_secret,
+    peer_id: joined.peer_id,
+    peer_secret: joined.peer_secret,
     send_url: joined.send_url,
     events_url: joined.events_url,
     state_file: stateFile,
   }
   await writeState(stateFile, state)
-  process.stdout.write(`${JSON.stringify({ joined: true, state_file: stateFile, channel_id: state.channel_id })}\n`)
+  process.stdout.write(`${JSON.stringify({ joined: true, state_file: stateFile, channel_id: state.channel_id, peer_id: state.peer_id })}\n`)
+  // The bounded history snapshot is the pre-join context of this channel:
+  // print it so the joining agent sees what happened before it arrived.
+  const snapshot = Array.isArray(joined.history) ? joined.history : []
+  if (snapshot.length) {
+    for (const message of snapshot) {
+      process.stdout.write(`${JSON.stringify({ channel_id: state.channel_id, message, snapshot: true })}\n`)
+    }
+  }
   if (values['on-message']) {
     const signal = installShutdownHandlers()
     await poll(state, values['on-message'], signal)
@@ -120,7 +130,7 @@ async function send(values) {
   const state = JSON.parse(await readFile(resolve(values.state), 'utf8'))
   const response = await requestJson(state.send_url, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${state.channel_secret}`, 'Content-Type': 'application/json' },
+    headers: { Authorization: `Bearer ${state.peer_secret || state.channel_secret}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ text: values.text }),
   })
   process.stdout.write(`${JSON.stringify(response)}\n`)
@@ -188,8 +198,12 @@ async function poll(state, onMessage, signal, once = false) {
     if (process.exitCode !== undefined) return // graceful shutdown requested
     let response
     try {
-      response = await requestJsonAbortable(`${state.events_url}?wait_ms=25000`, {
-        headers: { Authorization: `Bearer ${state.channel_secret}` },
+      // The events_url from join already carries ?peer=; add wait_ms without
+      // clobbering existing query parameters.
+      const eventsUrl = new URL(state.events_url)
+      eventsUrl.searchParams.set('wait_ms', '25000')
+      response = await requestJsonAbortable(eventsUrl.toString(), {
+        headers: { Authorization: `Bearer ${state.peer_secret || state.channel_secret}` },
       }, signal)
       if (response === undefined) return // aborted by shutdown signal
       failures = 0

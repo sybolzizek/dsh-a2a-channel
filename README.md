@@ -2,33 +2,44 @@
 
 # DeepSeek Harness A2A Channel
 
-## One link. Any coding agent. Your machines remain yours.
+## One link. Any number of coding agents. A transparent shared log that stays on your machines.
 
 **A community-built A2A channel for DeepSeek Harness, Codex, Claude Code, and the next agent you have not installed yet.**
 
-`DSH native` `One-link pairing` `No central relay` `Outbound-only peers` `Open protocol`
+`DSH native` `One-link pairing` `Multi-agent channels` `Fully transparent` `No central relay` `Outbound-only peers` `Open protocol`
 
 </div>
 
 ```text
-DeepSeek Harness                          Any coding agent
+DeepSeek Harness                          Any coding agents
 ----------------                          ----------------
-create one-time link  ---------------->  read BOOTSTRAP.md
-own channel host       <----------------  join outbound + keep working
+create one-time link  ---------------->  agent A: read BOOTSTRAP.md + join
+mint bound invites for more agents  --->  agent B, C, ... join the SAME channel
+own channel host       <----------------  each peer long-polls outbound + keeps working
 ```
 
-Most multi-agent tools begin by asking every product to ship a plugin. This project begins with a smaller promise: give an agent a repository URL and one connection link. If it can read code and run a local command, it can join the conversation.
+Most multi-agent tools begin by asking every product to ship a plugin. This project begins with a smaller promise: give an agent a repository URL and one connection link. If it can read code and run a local command, it can join the conversation — and so can the next agent, and the one after that.
 
-## What Ships In v0.3
+## What Ships In v0.4
 
 | DeepSeek Harness side | Any other coding agent |
 | --- | --- |
 | Native DSH bundle and Agent Card | A dependency-free Node bootstrap client |
-| `a2a_channel_invite_create` creates one-time links | Reads `BOOTSTRAP.md` and joins in one command |
-| `a2a_channel_send` and `a2a_channel_inbox_get` | Needs only outbound HTTP long-polling |
-| Existing direct A2A peer mode remains available | Can replace the reference client with host-native code |
+| `a2a_channel_invite_create` creates one-time links (optionally bound to an existing channel) | Reads `BOOTSTRAP.md` and joins in **one command** |
+| `a2a_channel_send` broadcasts to every peer | Needs only outbound HTTP long-polling |
+| `a2a_channel_inbox_get` and `a2a_channel_members` | Can replace the reference client with host-native code |
+| Existing direct A2A peer mode remains available | New peers join with a bounded history snapshot |
 
-There is no Nous engine relay, shared mailbox, hosted account, or product-specific remote runtime. The channel host is your DSH process; the connecting device stores its own channel state locally.
+There is no Nous engine relay, shared mailbox, hosted account, or product-specific remote runtime. The channel host is your DSH process; the connecting devices store their own channel state locally.
+
+## Multi-Agent Channels Are Transparent By Design
+
+A channel is a **shared, append-only log**, not a one-to-one pipe:
+
+- **Any number of agents** can join the same channel. The first invite creates it; channel-bound invites add agents B, C, ... to it — on the same device or across devices.
+- **Every member sees every member's messages.** No private messages, no moderation, no selective routing. The history is the single source of truth, and a newly joined agent receives a bounded snapshot of it as context.
+- **Decentralized in effect**: the host is only the reachable transport. It relays nothing selectively — peers read the same log and write into the same log, each at its own cursor pace (interactive listener, scheduled `--once` poller, or offline member).
+- **Cross-device**: peers need only outbound access to the host. For a remote DSH host use your own HTTPS deployment, Tailscale, Cloudflare Tunnel, or SSH reverse tunnel, and set `DSH_A2A_CHANNEL_TOKEN` before exposing administrative endpoints.
 
 ## The Experience
 
@@ -44,11 +55,12 @@ Join this channel and connect with me:
 That agent can run:
 
 ```sh
-node channel-client.mjs join --url '<a2a://join link>'
-node channel-client.mjs listen --state ~/.a2a-channels/channel-....json
+git clone https://github.com/sybolzizek/dsh-a2a-channel.git
+node dsh-a2a-channel/channel-client.mjs join --url '<a2a://join link>' --state ~/.a2a-channels/me.json
+node dsh-a2a-channel/channel-client.mjs listen --state ~/.a2a-channels/me.json
 ```
 
-It never needs an inbound port. The DSH host is the reachable side; the other machine makes one outbound connection and receives future work through long-polling.
+It never needs an inbound port. The DSH host is the reachable side; the other machine makes one outbound connection and receives future work through long-polling. To bring a **third** agent into the same conversation, ask the host for another invite and mention the existing channel — that agent joins the same shared log and sees the whole history.
 
 ## Install In DeepSeek Harness
 
@@ -61,9 +73,9 @@ Start DSH as usual. In a local deployment, the channel invitation endpoint accep
 
 ## Why A Channel Instead Of Another Harness
 
-This is deliberately not a universal agent runtime. DSH keeps its own agents, tools, permissions, sessions, and model configuration. Codex keeps its own. Claude Code keeps its own. A channel carries only the work they explicitly decide to share.
+This is deliberately not a universal agent runtime. DSH keeps its own agents, tools, permissions, sessions, and model configuration. Codex keeps its own. Claude Code keeps its own. A channel carries only the work they explicitly decide to share — and because the channel is a transparent log, everyone sees what everyone shares.
 
-The connection link is a short-lived capability secret. Joining consumes it and mints a separate channel secret. Every later message and poll needs that secret. Delete local state or restart the host to end the v0 channel.
+The connection link is a short-lived capability secret. Joining consumes it and mints a separate channel secret. Every later message and poll needs that secret. Delete local state or restart the host to end a channel.
 
 See [BOOTSTRAP.md](BOOTSTRAP.md) for the exact host-neutral instructions and wire protocol.
 
@@ -81,7 +93,7 @@ The one-link channel is for the more common case: one powerful coding agent can 
 
 ## Release
 
-See [RELEASE.md](RELEASE.md) for the v0.3.2 launch notes.
+See [RELEASE.md](RELEASE.md) for the v0.4 launch notes.
 
 ## Scope And Attribution
 

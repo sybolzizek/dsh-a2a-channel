@@ -83,6 +83,12 @@ function output(value) {
   return JSON.stringify(value, null, 2)
 }
 
+// How many history messages a newly joined peer receives as its context
+// snapshot (the most recent ones). Everything older is still reachable
+// through the same events stream once the peer advances its cursor past them,
+// but a bounded snapshot keeps joins cheap and the first poll small.
+const HISTORY_SNAPSHOT_LIMIT = 200
+
 export function installChannelHost(ctx, config) {
   const prefix = normalizePrefix(config.channelPathPrefix)
   const invitations = new Map()
@@ -96,11 +102,15 @@ export function installChannelHost(ctx, config) {
     }
   }
 
-  const createInvitation = () => {
+  // An invitation binds either nothing (a brand-new channel is created on
+  // join) or an existing channel id (the joiner becomes another member of
+  // that channel). One invite = one seat; the channel itself stays open for
+  // further members, so the DSH side mints one invite per new agent.
+  const createInvitation = (channelId = '') => {
     pruneInvitations()
     const token = randomSecret()
     const expiresAt = Date.now() + config.channelInviteTtlMs
-    invitations.set(token, { token, expiresAt })
+    invitations.set(token, { token, expiresAt, channelId: channelId || '' })
     const host = publicBaseUrl(ctx, config)
     const joinUrl = new URL('a2a://join')
     joinUrl.searchParams.set('host', host)
@@ -111,6 +121,7 @@ export function installChannelHost(ctx, config) {
       expires_at: new Date(expiresAt).toISOString(),
       host,
       join_endpoint: `${host}${prefix}/join`,
+      channel_id: channelId || undefined,
     }
   }
 
@@ -120,8 +131,23 @@ export function installChannelHost(ctx, config) {
     const channel = {
       id,
       secret,
+      // Shared, append-only, fully transparent history. Every message sent by
+      // any member (host or peer) lands here with its source recorded, so the
+      // channel is a peer-to-peer log, not a host-owned mailbox.
+      history: [],
+      // Messages from peers, drained by the DSH host via a2a_channel_inbox_get.
+      // Kept separate from history only as a convenience queue; the history is
+      // the authoritative record.
       hostInbox: [],
-      peerInbox: [],
+      // peerId -> { cursor, secret }. Each member owns an unforgeable
+      // per-peer secret (returned at join) that authenticates its cursor and
+      // message traffic; the shared channel secret alone can no longer
+      // impersonate a peer.
+      peers: new Map(),
+      // Compatibility cursor for clients that never learned peer secrets:
+      // they receive only host-sourced messages, matching the v0.3
+      // single-peer behaviour, without ever seeing their own echoes.
+      legacyCursor: 0,
       nextSequence: 1,
       createdAt: new Date().toISOString(),
     }
@@ -129,19 +155,20 @@ export function installChannelHost(ctx, config) {
     return channel
   }
 
-  const enqueue = (queue, channel, text, metadata = {}) => {
+  const enqueue = (channel, text, source, metadata = {}) => {
     const message = {
       id: `message-${crypto.randomUUID()}`,
       sequence: channel.nextSequence++,
       text,
+      source,
       metadata: metadata && typeof metadata === 'object' ? metadata : {},
       created_at: new Date().toISOString(),
     }
-    queue.push(message)
+    channel.history.push(message)
     return message
   }
 
-  const notifyPeer = channelId => {
+  const notifyPeers = channelId => {
     const waiters = peerWaiters.get(channelId)
     if (!waiters) return
     peerWaiters.delete(channelId)
@@ -149,7 +176,7 @@ export function installChannelHost(ctx, config) {
   }
 
   const waitForPeerMessages = async (channel, waitMs) => {
-    if (channel.peerInbox.length || waitMs <= 0) return
+    if (waitMs <= 0) return
     await new Promise(resolve => {
       const waiters = peerWaiters.get(channel.id) || new Set()
       let timer
@@ -167,20 +194,24 @@ export function installChannelHost(ctx, config) {
 
   ctx.tools.register(defineTool({
     name: 'a2a_channel_invite_create',
-    description: 'Create a one-time connection link for an agent on another device. Give the returned join_url to that agent and ask it to read this A2A bootstrap package, join the channel, and retain its local channel state. The link is a capability secret: share it only with the intended peer.',
-    parameters: {},
+    description: 'Create a one-time connection link for an agent on another device. Give the returned join_url to that agent and ask it to read this A2A bootstrap package, join the channel, and retain its local channel state. The link is a capability secret: share it only with the intended peer. Pass channel_id to invite an additional agent into an existing channel (multi-agent, fully transparent: every member sees every other member\'s messages).',
+    parameters: {
+      channel_id: { type: 'string', description: 'Optional id of an existing channel to add this agent to. Omit to create a new channel.' },
+    },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
-    async execute() {
-      return createInvitation()
+    async execute(args) {
+      const channelId = String(args.channel_id || '').trim()
+      if (channelId && !channels.has(channelId)) throw new Error(`unknown channel: ${channelId}`)
+      return createInvitation(channelId)
     },
   }))
 
   ctx.tools.register(defineTool({
     name: 'a2a_channel_send',
-    description: 'Send text to a peer that joined a local A2A channel. The peer receives it through its own outbound long-poll connection; no inbound port is required on the peer device.',
+    description: 'Send text to every peer of a local A2A channel. Because the channel is a transparent shared log, each peer receives the message through its own outbound long-poll; no inbound port is required on peer devices.',
     parameters: {
       channel_id: { type: 'string', required: true, description: 'Channel id returned after the peer joined.' },
-      text: { type: 'string', required: true, description: 'Message for the remote agent.' },
+      text: { type: 'string', required: true, description: 'Message for the remote agents.' },
       metadata: { type: 'object', additionalProperties: true, description: 'Optional explicit JSON handoff metadata.' },
     },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
@@ -189,15 +220,15 @@ export function installChannelHost(ctx, config) {
       const text = String(args.text || '').trim()
       if (!channel) throw new Error('unknown or expired local channel')
       if (!text) throw new Error('text is required')
-      const message = enqueue(channel.peerInbox, channel, text, args.metadata)
-      notifyPeer(channel.id)
+      const message = enqueue(channel, text, 'host', args.metadata)
+      notifyPeers(channel.id)
       return { channel_id: channel.id, queued: true, message }
     },
   }))
 
   ctx.tools.register(defineTool({
     name: 'a2a_channel_inbox_get',
-    description: 'Read messages received from peers through local A2A channels. Call this before responding to an attached peer. Reading drains only the host-facing queue; the remote peer cannot read it.',
+    description: 'Read messages received from peers through local A2A channels. Call this before responding to an attached peer. Reading drains only the host-facing convenience queue; the shared channel history remains authoritative and is visible to every member.',
     parameters: {
       channel_id: { type: 'string', description: 'Optional channel id. Omit to read all local channel inboxes.' },
       limit: { type: 'number', description: 'Maximum messages to return, default 20.' },
@@ -218,13 +249,44 @@ export function installChannelHost(ctx, config) {
     },
   }))
 
+  ctx.tools.register(defineTool({
+    name: 'a2a_channel_members',
+    description: 'List the members of a local A2A channel: the host plus every peer that joined. Each peer entry carries its peer_id and the sequence its cursor has reached. Use this to know who is online and how caught up they are.',
+    parameters: {
+      channel_id: { type: 'string', required: true, description: 'Channel id to inspect.' },
+    },
+    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
+    async execute(args) {
+      const channel = channels.get(String(args.channel_id || ''))
+      if (!channel) throw new Error('unknown or expired local channel')
+      return {
+        channel_id: channel.id,
+        history_size: channel.history.length,
+        host: { kind: 'host' },
+        peers: [...channel.peers.entries()].map(([peerId, peer]) => ({
+          peer_id: peerId,
+          cursor: peer.cursor,
+          caught_up: peer.cursor >= channel.history.length,
+        })),
+      }
+    },
+  }))
+
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: `${prefix}/invitations`,
     handler: (req, res) => {
       if (req.method !== 'POST') return json(res, 405, { detail: 'method not allowed' })
       if (!adminAuthorized(req, config)) return json(res, 401, { detail: 'channel admin authentication required' })
-      return json(res, 201, createInvitation())
+      let channelId = ''
+      try {
+        const url = new URL(req.url || '/', 'http://a2a.local')
+        channelId = String(url.searchParams.get('channel_id') || '')
+      } catch {
+        // ignore malformed query; a fresh channel invitation is still fine
+      }
+      if (channelId && !channels.has(channelId)) return json(res, 404, { detail: `unknown channel: ${channelId}` })
+      return json(res, 201, createInvitation(channelId))
     },
   }), 'a2a-channel: invitation create')
 
@@ -244,14 +306,39 @@ export function installChannelHost(ctx, config) {
       const invitation = invitations.get(token)
       if (!invitation || !tokenMatches(token, invitation.token)) return json(res, 401, { detail: 'invalid or expired connection link' })
       invitations.delete(token)
-      const channel = createChannel()
-      enqueue(channel.hostInbox, channel, 'A peer joined this channel.', { type: 'channel.joined' })
+      let channel
+      if (invitation.channelId && channels.has(invitation.channelId)) {
+        channel = channels.get(invitation.channelId)
+      } else {
+        channel = createChannel()
+      }
+      const peerId = `peer-${crypto.randomUUID().slice(0, 12)}`
+      // Unforgeable per-peer credential. A member must present this secret
+      // (not the shared channel secret) to act as this peer, so no member can
+      // advance another's cursor or post under another's identity.
+      const peerSecret = randomSecret()
+      // The snapshot is taken BEFORE the join event is appended, so it holds
+      // only pre-join context; the join event itself arrives via the events
+      // stream exactly once. The cursor starts at the pre-join end of the log,
+      // so the snapshot and the first events response do not overlap.
+      const snapshot = channel.history.slice(-HISTORY_SNAPSHOT_LIMIT)
+      const cursor = channel.history.length ? channel.history[channel.history.length - 1].sequence : 0
+      channel.peers.set(peerId, { cursor, secret: peerSecret })
+      const joinMessage = enqueue(channel, `A peer joined this channel (${peerId}).`, 'host', { type: 'channel.joined', peer_id: peerId })
+      channel.hostInbox.push(joinMessage)
+      notifyPeers(channel.id)
       const baseUrl = publicBaseUrl(ctx, config)
+      const encodedId = encodeURIComponent(channel.id)
       return json(res, 201, {
         channel_id: channel.id,
         channel_secret: channel.secret,
-        send_url: `${baseUrl}${prefix}/${encodeURIComponent(channel.id)}/messages`,
-        events_url: `${baseUrl}${prefix}/${encodeURIComponent(channel.id)}/events`,
+        peer_id: peerId,
+        peer_secret: peerSecret,
+        protocol: 2,
+        member_count: channel.peers.size,
+        history: snapshot,
+        send_url: `${baseUrl}${prefix}/${encodedId}/messages?peer=${encodeURIComponent(peerId)}`,
+        events_url: `${baseUrl}${prefix}/${encodedId}/events?peer=${encodeURIComponent(peerId)}`,
         poll_after_ms: 1000,
       })
     },
@@ -265,7 +352,21 @@ export function installChannelHost(ctx, config) {
       const suffix = parsed.pathname.slice(prefix.length).split('/').filter(Boolean)
       const [channelId, action] = suffix
       const channel = channels.get(decodeURIComponent(channelId || ''))
-      if (!channel || !tokenMatches(bearer(req), channel.secret)) return json(res, 401, { detail: 'invalid channel credential' })
+      if (!channel) return json(res, 401, { detail: 'invalid channel credential' })
+      const supplied = bearer(req)
+      const peerId = String(parsed.searchParams.get('peer') || '')
+      const peer = channel.peers.get(peerId)
+      if (peer) {
+        // v2 members must authenticate as THE peer via its own secret. The
+        // shared channel secret no longer authorizes acting as a specific
+        // peer, which closes the identity-forgery hole.
+        if (!tokenMatches(supplied, peer.secret)) return json(res, 401, { detail: 'invalid peer credential' })
+      } else {
+        // Legacy (no peer query) clients authenticate with the shared channel
+        // secret. They share one channel-wide cursor, so multi-peer
+        // guarantees apply only to v2 clients with individual credentials.
+        if (!tokenMatches(supplied, channel.secret)) return json(res, 401, { detail: 'invalid channel credential' })
+      }
       if (action === 'messages' && req.method === 'POST') {
         let body
         try {
@@ -275,14 +376,55 @@ export function installChannelHost(ctx, config) {
         }
         const text = textFrom(body)
         if (!text) return json(res, 400, { detail: 'text or message.parts text required' })
-        const message = enqueue(channel.hostInbox, channel, text, body.metadata)
+        // Anonymous senders (no peer query, e.g. legacy clients) are labelled
+        // "peer" so the transparent log still records who is talking. A
+        // peer-authenticated sender is recorded under its own peer id. The
+        // sender's cursor is NOT advanced here: the events scan owns cursor
+        // advancement, so a message posted between two of the sender's polls
+        // is never skipped (see the events branch).
+        const message = enqueue(channel, text, peer ? peerId : 'peer', body.metadata)
+        channel.hostInbox.push(message)
+        notifyPeers(channel.id)
         return json(res, 202, { accepted: true, channel_id: channel.id, message })
       }
       if (action === 'events' && req.method === 'GET') {
+        // Compute the pending batch FIRST. Only when it is empty do we wait
+        // for a notify; after waking we recompute. A backlog is never held up
+        // by the full long-poll interval.
         const waitMs = Math.max(0, Math.min(Number(parsed.searchParams.get('wait_ms')) || config.channelMaxPollMs, config.channelMaxPollMs))
-        await waitForPeerMessages(channel, waitMs)
-        const messages = channel.peerInbox.splice(0)
-        return json(res, 200, { channel_id: channel.id, messages, retry_after_ms: 1000 })
+        const scan = (p) => {
+          const records = channel.history.filter(message => message.sequence > p.cursor)
+          if (records.length) p.cursor = records[records.length - 1].sequence
+          return records
+        }
+        let records
+        if (peer) {
+          records = scan(peer)
+        } else {
+          // Legacy: host-sourced messages only, channel-wide cursor, and the
+          // cursor advances only over host records (legacy peers never see
+          // peer traffic, so non-host records are skipped, not scanned).
+          records = channel.history.filter(message => message.source === 'host' && message.sequence > channel.legacyCursor)
+          if (records.length) channel.legacyCursor = records[records.length - 1].sequence
+        }
+        let messages = peer ? records.filter(message => message.source !== peerId) : records
+        if (!messages.length && waitMs > 0) {
+          await waitForPeerMessages(channel, waitMs)
+          if (peer) {
+            records = scan(peer)
+            messages = records.filter(message => message.source !== peerId)
+          } else {
+            records = channel.history.filter(message => message.source === 'host' && message.sequence > channel.legacyCursor)
+            if (records.length) channel.legacyCursor = records[records.length - 1].sequence
+            messages = records
+          }
+        }
+        return json(res, 200, {
+          channel_id: channel.id,
+          messages,
+          member_count: channel.peers.size,
+          retry_after_ms: 1000,
+        })
       }
       return json(res, 404, { detail: 'unknown channel endpoint' })
     },

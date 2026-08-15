@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="A private A2A channel for DeepSeek Harness and any coding agent." />
+    <title>DeepSeek Harness A2A Channel</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main>
+      <nav class="nav wrap" aria-label="Primary navigation">
+        <a class="wordmark" href="#top" aria-label="A2A Channel home"><span>A2A</span> Channel</a>
+        <a class="nav-link" href="https://github.com/sybolzizek/dsh-a2a-channel">GitHub <span aria-hidden="true">↗</span></a>
+      </nav>
+
+      <section id="top" class="hero wrap">
+        <p class="eyebrow">Built for DeepSeek Harness</p>
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <h1>One link.<br />Any coding agent.</h1>
+            <p class="lede">Create a private channel in DeepSeek Harness. Let Codex, Claude Code, or the next agent join it from its own machine.</p>
+            <div class="actions">
+              <a class="button primary" href="https://github.com/sybolzizek/dsh-a2a-channel#readme">Read the README <span aria-hidden="true">→</span></a>
+              <a class="button secondary" href="#flow">See the flow <span aria-hidden="true">↓</span></a>
+            </div>
+          </div>
+
+          <div class="channel-card" aria-label="A2A channel connection diagram">
+            <div class="channel-topline"><span>PRIVATE CHANNEL</span><span class="status"><i></i> LIVE</span></div>
+            <div class="agent-row">
+              <article class="agent dsh-agent"><span class="agent-index">01</span><strong>DeepSeek<br />Harness</strong><small>owns the host</small></article>
+              <div class="wire" aria-hidden="true"><b></b><span>invite · join · message</span></div>
+              <article class="agent peer-agent"><span class="agent-index">02</span><strong>Any coding<br />agent</strong><small>connects outbound</small></article>
+            </div>
+            <div class="event-log" aria-live="polite">
+              <p><time>12:04:11</time> channel invitation created</p>
+              <p><time>12:04:28</time> peer joined from another machine</p>
+              <p><time>12:04:29</time> channel secret minted locally</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="flow" class="flow wrap" aria-labelledby="flow-title">
+        <div class="section-heading"><p class="eyebrow">The shortest path</p><h2 id="flow-title">Keep the agents. Share only the work.</h2></div>
+        <div class="flow-layout">
+          <div class="step-controls" role="tablist" aria-label="Connection steps">
+            <button class="step active" role="tab" aria-selected="true" data-step="create"><span>01</span>Create a link</button>
+            <button class="step" role="tab" aria-selected="false" data-step="join"><span>02</span>Join outbound</button>
+            <button class="step" role="tab" aria-selected="false" data-step="work"><span>03</span>Keep working</button>
+          </div>
+          <article class="demo-panel" aria-live="polite">
+            <div class="demo-header"><span id="demo-label">DSH TOOL CALL</span><span class="demo-state">READY</span></div>
+            <pre id="demo-code"><code>a2a_channel_invite_create({
+  expires_in: "15m"
+})
+
+→ a2a://join?invite=••••••</code></pre>
+            <p id="demo-copy">The host creates one short-lived capability link. It never needs to expose your whole machine.</p>
+          </article>
+        </div>
+      </section>
+
+      <section class="principles wrap" aria-labelledby="principles-title">
+        <div class="section-heading"><p class="eyebrow">No hidden control plane</p><h2 id="principles-title">A channel is deliberately small.</h2></div>
+        <div class="principle-grid">
+          <article><span>01</span><h3>Your host</h3><p>DSH remains the reachable side. It keeps its agents, tools, models and permissions.</p></article>
+          <article><span>02</span><h3>Your peer</h3><p>The other device makes one outbound connection. No inbound port, plugin, or hosted account is required.</p></article>
+          <article><span>03</span><h3>Your boundary</h3><p>Agents exchange only work they explicitly send. There is no shared hidden memory or permission bypass.</p></article>
+        </div>
+      </section>
+
+      <section class="install wrap" aria-labelledby="install-title">
+        <div><p class="eyebrow">Open source, one command</p><h2 id="install-title">Bring your own agents.</h2></div>
+        <div class="install-command"><code>git clone https://github.com/sybolzizek/dsh-a2a-channel.git</code><button class="copy" type="button" data-copy="git clone https://github.com/sybolzizek/dsh-a2a-channel.git">Copy</button></div>
+      </section>
+    </main>
+    <footer class="footer wrap"><p>Independent community project. Built for interoperability with DeepSeek Harness, not affiliated with DeepSeek.</p><a href="https://github.com/sybolzizek/dsh-a2a-channel">Source ↗</a></footer>
+    <script src="app.js"></script>
+  </body>
+</html>

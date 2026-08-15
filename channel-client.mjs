@@ -28,11 +28,41 @@ async function writeState(path, state) {
   await writeFile(path, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
 }
 
+// Parse a Retry-After header into milliseconds. Supports both forms the RFC
+// allows: delta-seconds ("0", "30") and HTTP-date ("Fri, 31 Dec 1999 23:59:59
+// GMT"). A delta of zero is a valid instruction and must be preserved — the
+// `|| undefined` idiom would wrongly drop it.
+function parseRetryAfterMs(header) {
+  if (header === null || header === undefined) return undefined
+  const trimmed = String(header).trim()
+  if (trimmed === '') return undefined
+  if (/^\d+$/.test(trimmed)) return Number(trimmed) * 1000
+  const date = Date.parse(trimmed)
+  if (Number.isNaN(date)) return undefined
+  return Math.max(0, date - Date.now())
+}
+
 async function requestJson(url, options = {}) {
   const response = await fetch(url, options)
   const body = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(`${options.method || 'GET'} ${url} failed (${response.status}): ${JSON.stringify(body)}`)
+  if (!response.ok) {
+    const error = new Error(`${options.method || 'GET'} ${url} failed (${response.status}): ${JSON.stringify(body)}`)
+    error.status = response.status
+    error.retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'))
+    throw error
+  }
   return body
+}
+
+// A fetch that forwards an AbortSignal, so a shutdown signal can cancel an
+// in-flight long poll instead of waiting out its wait_ms window.
+async function requestJsonAbortable(url, options = {}, signal) {
+  try {
+    return await requestJson(url, { ...options, signal })
+  } catch (error) {
+    if (error.name === 'AbortError') return undefined // graceful shutdown
+    throw error
+  }
 }
 
 async function join(values) {
@@ -59,7 +89,10 @@ async function join(values) {
   }
   await writeState(stateFile, state)
   process.stdout.write(`${JSON.stringify({ joined: true, state_file: stateFile, channel_id: state.channel_id })}\n`)
-  if (values['on-message']) await poll(state, values['on-message'])
+  if (values['on-message']) {
+    const signal = installShutdownHandlers()
+    await poll(state, values['on-message'], signal)
+  }
 }
 
 async function send(values) {
@@ -76,7 +109,8 @@ async function send(values) {
 async function listen(values) {
   if (!values.state) usage()
   const state = JSON.parse(await readFile(resolve(values.state), 'utf8'))
-  await poll(state, values['on-message'] || '')
+  const signal = installShutdownHandlers()
+  await poll(state, values['on-message'] || '', signal)
 }
 
 async function runCommand(command, event) {
@@ -88,17 +122,75 @@ async function runCommand(command, event) {
   })
 }
 
-async function poll(state, onMessage) {
+// Capped exponential backoff for transient long-poll failures: a single
+// network error or 5xx no longer kills `listen`. The peer host's ordinary
+// absence (restart, deploy) becomes a pause, not a crash. Retryable statuses
+// include 408/429 (rate limiting) — everything else 4xx (bad secret, channel
+// gone) is permanent and fails loud. A server-provided Retry-After is honored
+// verbatim for 429/503; only client-computed exponential delays get jitter,
+// so a retry never fires earlier than the server instructed.
+const POLL_BASE_DELAY_MS = 1000
+const POLL_MAX_DELAY_MS = 30000
+const POLL_JITTER = 0.2 // +/-20%
+
+// 408 Request Timeout, 429 Too Many Requests, and 5xx are transient; the
+// rest (400/401/403/404/410/...) are permanent configuration/channel errors.
+function isTransientStatus(status) {
+  return status === 408 || status === 429 || status >= 500
+}
+
+function jittered(delay) {
+  const spread = delay * POLL_JITTER
+  return Math.round(delay - spread + Math.random() * spread * 2)
+}
+
+async function poll(state, onMessage, signal) {
+  let failures = 0
   for (;;) {
-    const response = await requestJson(`${state.events_url}?wait_ms=25000`, {
-      headers: { Authorization: `Bearer ${state.channel_secret}` },
-    })
+    if (process.exitCode !== undefined) return // graceful shutdown requested
+    let response
+    try {
+      response = await requestJsonAbortable(`${state.events_url}?wait_ms=25000`, {
+        headers: { Authorization: `Bearer ${state.channel_secret}` },
+      }, signal)
+      if (response === undefined) return // aborted by shutdown signal
+      failures = 0
+    } catch (error) {
+      const status = Number(error.status || 0)
+      if (status !== 0 && !isTransientStatus(status)) throw error // permanent
+      failures += 1
+      let delay = Math.min(POLL_BASE_DELAY_MS * 2 ** (failures - 1), POLL_MAX_DELAY_MS)
+      if ((status === 429 || status === 503) && error.retryAfterMs !== undefined) {
+        delay = error.retryAfterMs // server wins, verbatim — no jitter
+      } else {
+        delay = jittered(delay)
+      }
+      process.stderr.write(`a2a poll failed (attempt ${failures}, status ${status || 'network'}); retrying in ${delay}ms: ${error.message}\n`)
+      await new Promise(resolveWait => setTimeout(resolveWait, delay))
+      continue
+    }
     for (const message of response.messages || []) {
       process.stdout.write(`${JSON.stringify({ channel_id: state.channel_id, message })}\n`)
       if (onMessage) await runCommand(onMessage, { channel_id: state.channel_id, message })
     }
     await new Promise(resolveWait => setTimeout(resolveWait, Number(response.retry_after_ms) || 1000))
   }
+}
+
+// Graceful shutdown for long-running modes: SIGINT aborts the in-flight long
+// poll and exits 130 (the conventional Ctrl-C status); SIGTERM keeps its
+// signal semantics (143). We set `process.exitCode` and abort the polling
+// fetch rather than calling process.exit() mid-await, so the loop unwinds
+// cleanly and any cleanup code still runs.
+function installShutdownHandlers() {
+  const controller = new AbortController()
+  const onSignal = (code) => () => {
+    process.exitCode = code
+    controller.abort()
+  }
+  process.on('SIGINT', onSignal(130))
+  process.on('SIGTERM', onSignal(143))
+  return controller.signal
 }
 
 const [command, ...rest] = process.argv.slice(2)

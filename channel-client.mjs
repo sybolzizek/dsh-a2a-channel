@@ -8,6 +8,15 @@ function usage() {
   throw new Error('usage: channel-client.mjs join --url <a2a://join?...> [--state <file>] [--on-message <command>] | listen --state <file> [--on-message <command>] [--once] | send --state <file> --text <text>')
 }
 
+// Flags that take no value. Anything else is a required option: a missing
+// value must be an immediate usage error, never silently coerced to `true`
+// (which would let `--text` send JSON boolean true, or `--state` crash later).
+const BOOLEAN_FLAGS = new Set(['once'])
+
+// Options that must have a value; checked after parsing so a missing value
+// fails loud with usage instead of misbehaving downstream.
+const REQUIRED_VALUE_FLAGS = new Set(['url', 'state', 'text', 'on-message'])
+
 function args(argv) {
   const values = {}
   for (let index = 0; index < argv.length; index += 1) {
@@ -15,10 +24,12 @@ function args(argv) {
     if (!value.startsWith('--')) continue
     const name = value.slice(2)
     const next = argv[index + 1]
-    // A flag followed by nothing, or by another flag, is boolean (true); only
-    // a non-flag token is consumed as its value. This lets `--once` sit
-    // anywhere without swallowing the following `--state` argument.
-    if (next === undefined || next.startsWith('--')) {
+    if (BOOLEAN_FLAGS.has(name)) {
+      values[name] = true
+    } else if (next === undefined || next.startsWith('--')) {
+      // Missing value for a required option: fail loud right here, so a
+      // malformed invocation never reaches the command body.
+      if (REQUIRED_VALUE_FLAGS.has(name)) throw new Error(`missing value for --${name}`)
       values[name] = true
     } else {
       values[name] = next
@@ -201,7 +212,14 @@ async function poll(state, onMessage, signal, once = false) {
       if (onMessage) await runCommand(onMessage, { channel_id: state.channel_id, message })
     }
     if (once) return // --once: emit this batch (possibly empty), then exit cleanly
-    await sleepAbortable(Number(response.retry_after_ms) || 1000, signal)
+    // A protocol retry_after_ms of 0 is a valid "poll again now" instruction;
+    // `|| 1000` would wrongly inflate it. Missing/null means "use the default";
+    // any non-finite or negative number is invalid and also falls back.
+    const protocolDelay = response.retry_after_ms
+    const delayMs = protocolDelay === undefined || protocolDelay === null
+      ? 1000
+      : Number(protocolDelay)
+    await sleepAbortable(Number.isFinite(delayMs) && delayMs >= 0 ? delayMs : 1000, signal)
   }
 }
 

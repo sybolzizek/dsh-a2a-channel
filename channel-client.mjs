@@ -112,11 +112,17 @@ async function join(values) {
   await writeState(stateFile, state)
   process.stdout.write(`${JSON.stringify({ joined: true, state_file: stateFile, channel_id: state.channel_id, peer_id: state.peer_id })}\n`)
   // The bounded history snapshot is the pre-join context of this channel:
-  // print it so the joining agent sees what happened before it arrived.
+  // print it and, when an on-message handler is configured, feed each
+  // snapshot record through the same handler so the joining agent processes
+  // pre-existing conversation exactly like live messages. The record is
+  // flagged snapshot:true so a consumer can distinguish history from live
+  // traffic (and dedupe against its own processed-ID record if it keeps one).
   const snapshot = Array.isArray(joined.history) ? joined.history : []
+  const eventFor = (message) => ({ channel_id: state.channel_id, message })
   if (snapshot.length) {
     for (const message of snapshot) {
-      process.stdout.write(`${JSON.stringify({ channel_id: state.channel_id, message, snapshot: true })}\n`)
+      process.stdout.write(`${JSON.stringify({ ...eventFor(message), snapshot: true })}\n`)
+      if (values['on-message']) await runCommand(values['on-message'], { ...eventFor(message), snapshot: true })
     }
   }
   if (values['on-message']) {

@@ -84,9 +84,11 @@ function output(value) {
 }
 
 // How many history messages a newly joined peer receives as its context
-// snapshot (the most recent ones). Everything older is still reachable
-// through the same events stream once the peer advances its cursor past them,
-// but a bounded snapshot keeps joins cheap and the first poll small.
+// snapshot (the most recent ones). This bounded snapshot is the ONLY
+// pre-join context a member gets: its cursor starts at the current end of
+// the log, so anything older than the snapshot is not replayed through the
+// events stream. If replay of truncated history is ever needed, that is a
+// separate paged-replay/checkpoint contract, not the join path.
 const HISTORY_SNAPSHOT_LIMIT = 200
 
 export function installChannelHost(ctx, config) {
@@ -354,18 +356,19 @@ export function installChannelHost(ctx, config) {
       const channel = channels.get(decodeURIComponent(channelId || ''))
       if (!channel) return json(res, 401, { detail: 'invalid channel credential' })
       const supplied = bearer(req)
-      const peerId = String(parsed.searchParams.get('peer') || '')
-      const peer = channel.peers.get(peerId)
-      if (peer) {
-        // v2 members must authenticate as THE peer via its own secret. The
-        // shared channel secret no longer authorizes acting as a specific
-        // peer, which closes the identity-forgery hole.
+      const peerQuery = String(parsed.searchParams.get('peer') || '')
+      const hasPeerQuery = parsed.searchParams.has('peer')
+      // Branch on the QUERY, not on lookup success: omitting ?peer selects the
+      // legacy shared-secret path, while a nonempty ?peer that names no known
+      // member is an error (401), never a silent downgrade to legacy
+      // semantics. A known peer must authenticate with its own secret.
+      let peer = null
+      if (hasPeerQuery) {
+        peer = channel.peers.get(peerQuery) || null
+        if (!peer) return json(res, 401, { detail: 'unknown peer credential' })
         if (!tokenMatches(supplied, peer.secret)) return json(res, 401, { detail: 'invalid peer credential' })
-      } else {
-        // Legacy (no peer query) clients authenticate with the shared channel
-        // secret. They share one channel-wide cursor, so multi-peer
-        // guarantees apply only to v2 clients with individual credentials.
-        if (!tokenMatches(supplied, channel.secret)) return json(res, 401, { detail: 'invalid channel credential' })
+      } else if (!tokenMatches(supplied, channel.secret)) {
+        return json(res, 401, { detail: 'invalid channel credential' })
       }
       if (action === 'messages' && req.method === 'POST') {
         let body
@@ -382,7 +385,7 @@ export function installChannelHost(ctx, config) {
         // sender's cursor is NOT advanced here: the events scan owns cursor
         // advancement, so a message posted between two of the sender's polls
         // is never skipped (see the events branch).
-        const message = enqueue(channel, text, peer ? peerId : 'peer', body.metadata)
+        const message = enqueue(channel, text, peer ? peerQuery : 'peer', body.metadata)
         channel.hostInbox.push(message)
         notifyPeers(channel.id)
         return json(res, 202, { accepted: true, channel_id: channel.id, message })
@@ -390,8 +393,12 @@ export function installChannelHost(ctx, config) {
       if (action === 'events' && req.method === 'GET') {
         // Compute the pending batch FIRST. Only when it is empty do we wait
         // for a notify; after waking we recompute. A backlog is never held up
-        // by the full long-poll interval.
-        const waitMs = Math.max(0, Math.min(Number(parsed.searchParams.get('wait_ms')) || config.channelMaxPollMs, config.channelMaxPollMs))
+        // by the full long-poll interval. An explicit wait_ms=0 is preserved
+        // as an immediate poll (never coerced up to the configured maximum).
+        const rawWait = parsed.searchParams.get('wait_ms')
+        const waitMs = rawWait === null
+          ? config.channelMaxPollMs
+          : Math.max(0, Math.min(Number(rawWait) || 0, config.channelMaxPollMs))
         const scan = (p) => {
           const records = channel.history.filter(message => message.sequence > p.cursor)
           if (records.length) p.cursor = records[records.length - 1].sequence
@@ -407,12 +414,12 @@ export function installChannelHost(ctx, config) {
           records = channel.history.filter(message => message.source === 'host' && message.sequence > channel.legacyCursor)
           if (records.length) channel.legacyCursor = records[records.length - 1].sequence
         }
-        let messages = peer ? records.filter(message => message.source !== peerId) : records
+        let messages = peer ? records.filter(message => message.source !== peerQuery) : records
         if (!messages.length && waitMs > 0) {
           await waitForPeerMessages(channel, waitMs)
           if (peer) {
             records = scan(peer)
-            messages = records.filter(message => message.source !== peerId)
+            messages = records.filter(message => message.source !== peerQuery)
           } else {
             records = channel.history.filter(message => message.source === 'host' && message.sequence > channel.legacyCursor)
             if (records.length) channel.legacyCursor = records[records.length - 1].sequence

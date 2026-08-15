@@ -118,13 +118,16 @@ export function installChannelHost(ctx, config) {
     joinUrl.searchParams.set('host', host)
     joinUrl.searchParams.set('token', token)
     joinUrl.searchParams.set('path', `${prefix}/join`)
-    return {
+    const result = {
       join_url: joinUrl.toString(),
       expires_at: new Date(expiresAt).toISOString(),
       host,
       join_endpoint: `${host}${prefix}/join`,
-      channel_id: channelId || undefined,
     }
+    // Only include channel_id when actually bound to an existing channel;
+    // an undefined value breaks lossless JSON tool output.
+    if (channelId) result.channel_id = channelId
+    return result
   }
 
   const createChannel = () => {

@@ -1,0 +1,45 @@
+{
+  "name": "dsh-a2a-channel",
+  "version": "0.3.2",
+  "description": "One-link A2A channels for DeepSeek Harness and any coding agent",
+  "license": "MIT",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./peer": "./peer.js"
+  },
+  "files": [
+    "index.js",
+    "peer.js",
+    "channel-host.js",
+    "channel-client.mjs",
+    "BOOTSTRAP.md",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "deepseek-harness",
+    "deepseek-harness",
+    "dsh-plugin",
+    "a2a",
+    "agent-to-agent",
+    "cordis",
+    "codex",
+    "claude-code"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-tools": "^0.1.0-rc.6",
+    "@deepseek-ai/dsh-llm": "^0.1.0-rc.6"
+  }
+}

@@ -1,0 +1,5 @@
+- insert:
+    - id: a2a-channel
+      name: dsh-a2a-channel
+    - id: a2a-channel-peer
+      name: dsh-a2a-channel/peer

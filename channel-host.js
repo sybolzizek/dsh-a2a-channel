@@ -512,6 +512,36 @@ export function installChannelHost(ctx, config) {
 
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
+    path: `${prefix}/admin/channels/import`,
+    handler: async (req, res) => {
+      // Remote recovery: import a channel document (as produced by
+      // a2a_channel_export or the client's history/restore flow) into THIS
+      // host under admin authentication. Any node holding a copy of the
+      // document can bring the channel back — no single point of failure.
+      if (req.method !== 'POST') return json(res, 405, { detail: 'method not allowed' })
+      if (!adminAuthorized(req, config)) return json(res, 401, { detail: 'channel admin authentication required' })
+      let body
+      try {
+        body = await readJson(req)
+      } catch (error) {
+        return json(res, 400, { detail: error instanceof Error ? error.message : String(error) })
+      }
+      const data = body.document
+      if (!data || typeof data !== 'object' || !data.id) return json(res, 400, { detail: 'invalid channel document' })
+      if (channels.has(data.id)) return json(res, 409, { detail: `channel already exists: ${data.id}` })
+      const channel = deserializeChannel(data)
+      persistChannel(channel)
+      return json(res, 201, {
+        channel_id: channel.id,
+        restored_messages: channel.history.length,
+        restored_peers: channel.peers.size,
+        verified: verifyChannelHistory(channel).ok,
+      })
+    },
+  }), 'a2a-channel: admin import')
+
+  ctx.effect(() => ctx.webServer.register({
+    kind: 'exact',
     path: `${prefix}/join`,
     handler: async (req, res) => {
       if (req.method !== 'POST') return json(res, 405, { detail: 'method not allowed' })

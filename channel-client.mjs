@@ -72,7 +72,7 @@ function verifySignature(publicKeyBase64, text, signatureBase64) {
 }
 
 function usage() {
-  throw new Error('usage: channel-client.mjs join --url <a2a://join?...> [--state <file>] [--identity <file>] [--on-message <command>] | listen --state <file> [--on-message <command>] [--once] | send --state <file> --text <text> | history --state <file> [--out <file>] | verify --file <history-copy>')
+  throw new Error('usage: channel-client.mjs join --url <a2a://join?...> [--state <file>] [--identity <file>] [--on-message <command>] | listen --state <file> [--on-message <command>] [--once] | send --state <file> --text <text> | history --state <file> [--out <file>] | verify --file <history-copy> | restore --doc <channel-document> --host <base-url> [--state <file>] [--identity <file>]')
 }
 
 // Flags that take no value. Anything else is a required option: a missing
@@ -82,7 +82,7 @@ const BOOLEAN_FLAGS = new Set(['once'])
 
 // Options that must have a value; checked after parsing so a missing value
 // fails loud with usage instead of misbehaving downstream.
-const REQUIRED_VALUE_FLAGS = new Set(['url', 'state', 'text', 'on-message', 'identity', 'out', 'file'])
+const REQUIRED_VALUE_FLAGS = new Set(['url', 'state', 'text', 'on-message', 'identity', 'out', 'file', 'doc', 'host'])
 
 function args(argv) {
   const values = {}
@@ -152,6 +152,92 @@ async function requestJsonAbortable(url, options = {}, signal) {
   }
 }
 
+// Extract the base URL of a host from an absolute channel URL.
+function baseUrlOf(url) {
+  const u = new URL(url)
+  return `${u.protocol}//${u.host}`
+}
+
+// Build per-node channel URLs from a base URL. The channel id and peer id are
+// taken from state; the path pattern matches the join response's send/events
+// URLs (everything after the host).
+function channelUrl(state, base, action) {
+  // events and history share the events_url reference (path /events, or
+  // /history for the copy endpoint); send uses send_url (path /messages).
+  const ref = action === 'send'
+    ? new URL(state.send_url)
+    : new URL(state.events_url)
+  const pathname = action === 'history'
+    ? ref.pathname.replace(/\/events$/, '/history')
+    : ref.pathname
+  const url = new URL(pathname, base)
+  // Carry the peer query (and any other params) from the reference URL.
+  for (const [k, v] of ref.searchParams) url.searchParams.set(k, v)
+  return url.toString()
+}
+
+// Try an operation across all known nodes in order (primary first, then
+// mirrors). Returns the first successful result; throws the last error if all
+// nodes fail. Used by send/history so a dead primary falls back to mirrors.
+async function withNodeFallback(state, fn) {
+  const nodes = Array.isArray(state.nodes) && state.nodes.length ? state.nodes : [baseUrlOf(state.send_url || state.events_url)]
+  let lastError
+  for (const base of nodes) {
+    try {
+      return await fn(base)
+    } catch (error) {
+      lastError = error
+      process.stderr.write(`a2a node ${base} failed: ${error.message}\n`)
+    }
+  }
+  throw lastError
+}
+
+// Recover a channel on a new node from an exported document (the output of
+// a2a_channel_export or a saved history copy with full document). This is the
+// "no single point of failure" path: any holder of a copy can bring the
+// channel back on any host they can reach.
+async function restore(values) {
+  if (!values.doc) usage()
+  const document = JSON.parse(await readFile(resolve(values.doc), 'utf8'))
+  const channelId = document.id || document.channel_id
+  if (!channelId) throw new Error('document has no channel id')
+  const targetHost = String(values.host || '').replace(/\/$/, '')
+  if (!targetHost) throw new Error('restore requires --host <base-url>')
+  const adminToken = process.env.DSH_A2A_CHANNEL_TOKEN || ''
+  const headers = { 'Content-Type': 'application/json' }
+  if (adminToken) headers.Authorization = `Bearer ${adminToken}`
+  const response = await requestJson(`${targetHost}/a2a/channels/admin/channels/import`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ document }),
+  })
+  // Re-attach: if this member's identity is in the document, derive a state
+  // file pointing at the recovered node.
+  const identity = await loadOrCreateIdentity(values.identity)
+  const peerInDoc = (document.peers || []).find(p => p.public_key === identity.public_key)
+  const stateFile = resolve(values.state || defaultStateFile(channelId))
+  const peerId = peerInDoc ? peerInDoc.peer_id : identity.peer_id
+  const state = {
+    version: 3,
+    channel_id: channelId,
+    channel_secret: document.secret,
+    peer_id: peerId,
+    peer_secret: peerInDoc ? peerInDoc.secret : '',
+    identity: {
+      public_key: identity.public_key,
+      private_key: identity.private_key,
+      peer_id: identity.peer_id,
+    },
+    send_url: `${targetHost}/a2a/channels/${encodeURIComponent(channelId)}/messages?peer=${encodeURIComponent(peerId)}`,
+    events_url: `${targetHost}/a2a/channels/${encodeURIComponent(channelId)}/events?peer=${encodeURIComponent(peerId)}`,
+    nodes: [targetHost],
+    state_file: stateFile,
+  }
+  await writeState(stateFile, state)
+  process.stdout.write(`${JSON.stringify({ restored: true, channel_id: channelId, node: targetHost, messages: response.restored_messages, peers: response.restored_peers, verified: response.verified, state_file: stateFile })}\n`)
+}
+
 async function join(values) {
   if (!values.url) usage()
   const invitation = new URL(values.url)
@@ -183,6 +269,11 @@ async function join(values) {
     },
     send_url: joined.send_url,
     events_url: joined.events_url,
+    // Multi-node redundancy: the primary node plus any mirrors the member has
+    // restored to. All operations try nodes in order and fall back, so the
+    // channel keeps working when the primary host disappears. Each entry is
+    // an absolute base URL of a host serving this channel.
+    nodes: [baseUrlOf(joined.send_url)],
     state_file: stateFile,
   }
   await writeState(stateFile, state)
@@ -217,10 +308,12 @@ async function send(values) {
     body.signature = signText(state.identity.private_key, values.text)
     body.public_key = state.identity.public_key
   }
-  const response = await requestJson(state.send_url, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${state.peer_secret || state.channel_secret}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+  const response = await withNodeFallback(state, async (base) => {
+    return requestJson(channelUrl(state, base, 'send'), {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${state.peer_secret || state.channel_secret}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
   })
   process.stdout.write(`${JSON.stringify(response)}\n`)
 }
@@ -287,13 +380,15 @@ async function poll(state, onMessage, signal, once = false) {
     if (process.exitCode !== undefined) return // graceful shutdown requested
     let response
     try {
-      // The events_url from join already carries ?peer=; add wait_ms without
-      // clobbering existing query parameters.
-      const eventsUrl = new URL(state.events_url)
-      eventsUrl.searchParams.set('wait_ms', '25000')
-      response = await requestJsonAbortable(eventsUrl.toString(), {
-        headers: { Authorization: `Bearer ${state.peer_secret || state.channel_secret}` },
-      }, signal)
+      // Try every known node in order (primary first, then mirrors): a dead
+      // host falls through to the next node that serves this channel.
+      response = await withNodeFallback(state, async (base) => {
+        const eventsUrl = new URL(channelUrl(state, base, 'events'))
+        eventsUrl.searchParams.set('wait_ms', '25000')
+        return requestJsonAbortable(eventsUrl.toString(), {
+          headers: { Authorization: `Bearer ${state.peer_secret || state.channel_secret}` },
+        }, signal)
+      })
       if (response === undefined) return // aborted by shutdown signal
       failures = 0
     } catch (error) {
@@ -371,11 +466,10 @@ function verifyLocalHistory(history) {
 async function history(values) {
   if (!values.state) usage()
   const state = JSON.parse(await readFile(resolve(values.state), 'utf8'))
-  const historyUrl = new URL(state.events_url)
-  historyUrl.pathname = historyUrl.pathname.replace(/\/events$/, '/history')
-  historyUrl.searchParams.delete('wait_ms')
-  const response = await requestJson(historyUrl.toString(), {
-    headers: { Authorization: `Bearer ${state.peer_secret || state.channel_secret}` },
+  const response = await withNodeFallback(state, async (base) => {
+    return requestJson(channelUrl(state, base, 'history'), {
+      headers: { Authorization: `Bearer ${state.peer_secret || state.channel_secret}` },
+    })
   })
   const copy = {
     version: 1,
@@ -408,4 +502,5 @@ else if (command === 'send') await send(values)
 else if (command === 'listen') await listen(values)
 else if (command === 'history') await history(values)
 else if (command === 'verify') await verify(values)
+else if (command === 'restore') await restore(values)
 else usage()

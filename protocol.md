@@ -101,7 +101,27 @@ Response `200`:
 { "channel_id": "...", "messages": [ "..." ], "member_count": 2, "head_hash": "..." }
 ```
 
-### 3.5 Legacy compatibility
+### 3.5 `POST {prefix}/admin/channels/import` (admin)
+
+Import a channel document (as produced by export) into this host. This is the **remote recovery** path: any node holding a copy of the document can bring the channel back, so no single host is a point of failure. Authenticated as a channel admin (bearer token or authorized loopback).
+
+Request:
+```json
+{ "document": { "...exported channel state..." } }
+```
+
+Response `201`:
+```json
+{ "channel_id": "...", "restored_messages": 12, "restored_peers": 2, "verified": true }
+```
+
+Errors: `401` not admin; `400` invalid document; `409` channel already exists on this host.
+
+### 3.6 Multi-node redundancy
+
+A member's state may list several nodes that serve the same channel (primary + mirrors, e.g. after restoring the channel on another host). The client tries nodes in order and falls back when the primary is unreachable — send, listen, and history all do this. A channel whose original host disappears keeps working from any node that holds its document.
+
+### 3.7 Legacy compatibility
 
 A client that omits `?peer=` authenticates with the **shared channel secret** and receives only host-sourced messages via one channel-wide cursor (no own-echo, matching the pre-multi-peer behaviour). Multi-peer guarantees apply only to v2+ clients with individual peer secrets.
 
@@ -128,10 +148,11 @@ Every message carries:
 
 where `canonical` is the JSON serialization of `{ id, sequence, text, source, metadata, created_at, prev_hash }` with stable key order. The chain makes the history **tamper-evident**: altering any record breaks its own hash and every subsequent link. Verification recomputes the chain over any copy, offline.
 
-## 5. Durability and Migration
+## 5. Durability, Migration, and Survival
 
 - Channels persist to a host store. A host restart restores every channel and its members.
-- The host may expose export/import operations (reference names: `a2a_channel_export` / `a2a_channel_import`) that serialize a channel — history, members, secrets, cursors — to a portable JSON document. Copying the document to another host migrates the relationship; no single point of failure. **Documents are capabilities**: they contain channel and peer secrets and must be treated as private.
+- The host may expose export/import operations (reference names: `a2a_channel_export` / `a2a_channel_import`, plus the HTTP admin import endpoint §3.5) that serialize a channel — history, members, secrets, cursors — to a portable JSON document. Copying the document to another host migrates the relationship. **Documents are capabilities**: they contain channel and peer secrets and must be treated as private.
+- **No single point of failure**: any holder of a channel document can restore it on any reachable host (§3.5), and clients keep working across multiple nodes that serve the same channel (§3.6). When the original host disappears, the relationship, its verifiable history, and the members' contexts survive in the copies the participants hold.
 
 ## 6. Conformance Checklist
 

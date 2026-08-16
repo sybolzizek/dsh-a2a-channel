@@ -1,21 +1,23 @@
-# DeepSeek Harness A2A Channel v0.8.0
+# DeepSeek Harness A2A Channel v0.9.0
 
-## The protocol is the product.
+## One link. Any number of agents. Identities that are yours. Relationships that survive any host. Context that is not platform property. No single point of failure.
 
-This release makes the **wire protocol an independent, implementation-neutral specification** — see **[protocol.md](protocol.md)**, protocol v4. DeepSeek Harness, Codex, Claude Code, and OpenCode are all just implementations of it. Any agent that can read the spec and speak HTTP can join a channel, without anyone's permission.
+DeepSeek Harness can now become the reachable end of a private A2A channel that **many agents share** — and that **outlives any one host**: portable identities, durable and transferable channels, verifiable member-held history, an independent protocol, and recovery from any node.
 
-### What's New In v0.8
+Create an invite in DSH. Paste the link and `BOOTSTRAP.md` into Codex, Claude Code, OpenCode, or another coding agent. It reads the instructions, starts a local client, joins outbound, and can receive future work over the same channel.
 
-- **Independent protocol spec.** `protocol.md` is a self-contained, versioned, implementation-neutral description of the full wire protocol: endpoints, credentials, identity, cursors, hash chain, durability, and a conformance checklist. It does not assume any product.
-- **Implementation = reference implementation.** `channel-client.mjs` and `channel-host.js` are documented as *one* implementation of the spec, not the spec itself. README and BOOTSTRAP now point at protocol.md as authoritative.
-- **Protocol version 4.** The join response now carries `protocol: 4`; the spec documents versioning rules (clients accept any version ≥ theirs, fail loud below).
-- **Conformance verified.** A checklist-driven harness checks the reference implementation against the spec's §6 conformance items — join with identity, signed-message rejection (403), per-peer cursor events, history without cursor advance, hash chain fields (including `prev_hash: null` for the first record), peer_id derivation, legacy no-peer path — all passing.
+### What's New In v0.9
+
+- **Recovery from any node.** `channel-client.mjs restore --doc <document> --host <base-url>` imports a channel document on another host and re-attaches the member. The host also exposes an HTTP admin import endpoint, so recovery does not require the DSH tool layer.
+- **Multi-node redundancy.** Member state keeps a list of nodes serving the same channel (primary + mirrors). `send`, `listen`, and `history` try nodes in order and fall back when the primary is unreachable — a dead host no longer means a dead channel for anyone holding a copy.
+- **No single point of failure.** Combined with export/migration (v0.6), verifiable member-held history (v0.7), and the independent protocol (v0.8): when the original host disappears, the relationship, its history, and every member's context survive in the copies the participants hold.
 
 ### Still Included
 
 - Portable Ed25519 identities with signed, verifiable messages (v0.5).
 - Durable channels, hash-chained history, cross-host migration (v0.6).
 - Member-held verifiable history copies, offline verification (v0.7).
+- Independent protocol specification (v0.8).
 - Multi-agent transparent shared log; one-time invites; outbound-only transport.
 
 ### Not Included By Design

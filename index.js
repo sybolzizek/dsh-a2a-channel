@@ -1,4 +1,4 @@
-import Schema from '@deepseek-ai/schemastery'
+﻿import Schema from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { installChannelHost } from './channel-host.js'
 
@@ -18,6 +18,10 @@ export const Config = Schema.object({
   channelMaxPollMs: Schema.natural().min(1000).default(25000),
   channelAdminTokenEnv: Schema.string().default('DSH_A2A_CHANNEL_TOKEN'),
   channelAllowUnauthenticatedLoopback: Schema.boolean().default(true),
+  // Directory where channels are persisted so a host restart (or migration to
+  // another host) does not orphan the relationship. Defaults to
+  // <harness-home>/channels when unset; must be writable by the DSH process.
+  channelStoreDir: Schema.string().default(''),
 })
 
 const SHARED_CONTEXT_KEY = 'a2aBridge'
@@ -130,7 +134,7 @@ async function delegate(args, exec, config, options = {}) {
     ...(sharedContext === undefined ? {} : { sharedContext }),
     ...(protocol === undefined ? {} : { protocol }),
     ...(conversationId ? { conversationId } : {}),
-    source: { runtime: 'deepseek-harness', plugin: 'dsh-a2a-channel', version: '0.5.0' },
+    source: { runtime: 'deepseek-harness', plugin: 'dsh-a2a-channel', version: '0.6.0' },
   }
   if (jsonByteLength(bridgeMetadata) > config.maxSharedContextBytes) {
     throw new Error(`shared_context and protocol exceed ${config.maxSharedContextBytes} bytes`)

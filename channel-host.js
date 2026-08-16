@@ -1,4 +1,6 @@
 import { timingSafeEqual, createHash, verify as cryptoVerify } from 'node:crypto'
+import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 function normalizePrefix(value) {
@@ -110,11 +112,120 @@ function verifySignature(publicKeyBase64, text, signatureBase64) {
 // separate paged-replay/checkpoint contract, not the join path.
 const HISTORY_SNAPSHOT_LIMIT = 200
 
+// Resolve the persistence directory: explicit config wins, otherwise the
+// DSH_HOME/channels directory (or a temp fallback when DSH_HOME is unset).
+function resolveStoreDir(config) {
+  if (config.channelStoreDir) return String(config.channelStoreDir)
+  const home = process.env.DSH_HOME
+  if (home) return join(home, 'channels')
+  return join(process.cwd(), '.a2a-channels-store')
+}
+
 export function installChannelHost(ctx, config) {
   const prefix = normalizePrefix(config.channelPathPrefix)
   const invitations = new Map()
   const channels = new Map()
   const peerWaiters = new Map()
+
+  // -------------------------------------------------------------------------
+  // Persistence. A channel is serialized to a JSON document so that (a) a
+  // host restart restores it, and (b) it can be migrated to another host by
+  // copying the document (relation transferable). The document carries the
+  // channel secret and per-peer secrets — it is a capability, not a public
+  // artifact — so the store directory must stay private to the host.
+  // -------------------------------------------------------------------------
+  const storeDir = resolveStoreDir(config)
+  mkdirSync(storeDir, { recursive: true })
+
+  const channelFileName = id => join(storeDir, `${id}.json`)
+
+  // Serialize a channel to a plain JSON object (peers Map -> array). Undefined
+  // values are omitted so the document round-trips through lossless JSON
+  // validation (e.g. a legacy peer without a public_key).
+  const serializeChannel = channel => ({
+    version: 1,
+    id: channel.id,
+    secret: channel.secret,
+    history: channel.history,
+    hostInbox: channel.hostInbox,
+    legacyCursor: channel.legacyCursor,
+    nextSequence: channel.nextSequence,
+    createdAt: channel.createdAt,
+    peers: [...channel.peers.entries()].map(([peerId, peer]) => {
+      const entry = {
+        peer_id: peerId,
+        cursor: peer.cursor,
+        secret: peer.secret,
+      }
+      if (peer.public_key !== undefined) entry.public_key = peer.public_key
+      return entry
+    }),
+  })
+
+  // Deserialize a plain JSON object back into a live channel.
+  const deserializeChannel = data => {
+    const channel = {
+      id: data.id,
+      secret: data.secret,
+      history: data.history || [],
+      hostInbox: data.hostInbox || [],
+      peers: new Map((data.peers || []).map(p => [p.peer_id, {
+        cursor: p.cursor || 0,
+        secret: p.secret,
+        public_key: p.public_key,
+      }])),
+      legacyCursor: data.legacyCursor || 0,
+      nextSequence: data.nextSequence || 1,
+      createdAt: data.createdAt || new Date().toISOString(),
+    }
+    channels.set(channel.id, channel)
+    return channel
+  }
+
+  // Write one channel to disk. Synchronous: persistence must not race the
+  // next mutation. Failures are logged to stderr, not thrown — an
+  // unavailable store should degrade the host's durability promise without
+  // crashing the request that caused the write.
+  const persistChannel = channel => {
+    try {
+      writeFileSync(channelFileName(channel.id), `${JSON.stringify(serializeChannel(channel))}\n`, { encoding: 'utf8', mode: 0o600 })
+    } catch (error) {
+      process.stderr.write(`a2a channel persist failed for ${channel.id}: ${String(error)}\n`)
+    }
+  }
+
+  // Load every persisted channel at startup, so a restart restores all live
+  // relationships instead of orphaning them.
+  const loadPersistedChannels = () => {
+    let entries = []
+    try {
+      entries = readdirSync(storeDir).filter(name => name.endsWith('.json'))
+    } catch {
+      return // store dir missing/unreadable; start empty
+    }
+    for (const name of entries) {
+      try {
+        const data = JSON.parse(readFileSync(join(storeDir, name), 'utf8'))
+        deserializeChannel(data)
+      } catch (error) {
+        process.stderr.write(`a2a channel load failed for ${name}: ${String(error)}\n`)
+      }
+    }
+  }
+
+  // Verify the hash chain of a channel's history. Returns { ok, checked,
+  // head_hash } — ok is false if any record's hash or linkage is broken.
+  const verifyChannelHistory = channel => {
+    let prevHash = null
+    for (const message of channel.history) {
+      const expected = hashRecord(message, prevHash)
+      if (message.hash !== expected) return { ok: false, checked: message.sequence, head_hash: null }
+      prevHash = message.hash
+    }
+    return { ok: true, checked: channel.history.length, head_hash: prevHash }
+  }
+
+  loadPersistedChannels()
 
   const pruneInvitations = () => {
     const now = Date.now()
@@ -176,10 +287,29 @@ export function installChannelHost(ctx, config) {
       createdAt: new Date().toISOString(),
     }
     channels.set(id, channel)
+    // Persist the fresh channel so a host restart does not orphan it.
+    persistChannel(channel)
     return channel
   }
 
+  // Hash one canonical record. The chain: every message's hash covers its
+  // own content plus the previous message's hash, so history is tamper-evident
+  // and any member holding a copy can verify the whole log.
+  const hashRecord = (record, prevHash) => {
+    const canonical = JSON.stringify({
+      id: record.id,
+      sequence: record.sequence,
+      text: record.text,
+      source: record.source,
+      metadata: record.metadata ?? {},
+      created_at: record.created_at,
+      prev_hash: prevHash ?? null,
+    })
+    return createHash('sha256').update(canonical).digest('hex')
+  }
+
   const enqueue = (channel, text, source, metadata = {}) => {
+    const prevHash = channel.history.length ? channel.history[channel.history.length - 1].hash : null
     const message = {
       id: `message-${crypto.randomUUID()}`,
       sequence: channel.nextSequence++,
@@ -188,7 +318,10 @@ export function installChannelHost(ctx, config) {
       metadata: metadata && typeof metadata === 'object' ? metadata : {},
       created_at: new Date().toISOString(),
     }
+    message.hash = hashRecord(message, prevHash)
+    message.prev_hash = prevHash
     channel.history.push(message)
+    persistChannel(channel)
     return message
   }
 
@@ -287,6 +420,7 @@ export function installChannelHost(ctx, config) {
         channel_id: channel.id,
         history_size: channel.history.length,
         host: { kind: 'host' },
+        head_hash: channel.history.length ? channel.history[channel.history.length - 1].hash : null,
         peers: [...channel.peers.entries()].map(([peerId, peer]) => ({
           peer_id: peerId,
           cursor: peer.cursor,
@@ -296,6 +430,65 @@ export function installChannelHost(ctx, config) {
           portable: peer.public_key !== undefined,
         })),
       }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'a2a_channel_export',
+    description: 'Export a channel as a portable JSON document (history, members, secrets, cursor state). The document is a capability — copy it to another host and import it there to migrate or recover the relationship without any single point of failure.',
+    parameters: {
+      channel_id: { type: 'string', required: true, description: 'Channel id to export.' },
+    },
+    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
+    async execute(args) {
+      const channel = channels.get(String(args.channel_id || ''))
+      if (!channel) throw new Error('unknown or expired local channel')
+      return {
+        channel_id: channel.id,
+        document: serializeChannel(channel),
+        verified: verifyChannelHistory(channel).ok,
+      }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'a2a_channel_import',
+    description: 'Import a channel from an exported JSON document (see a2a_channel_export). Restores the channel and all its members on this host, enabling migration: a channel whose original host is gone can be recovered from any copy of its document.',
+    parameters: {
+      document: { type: 'object', additionalProperties: true, required: true, description: 'The exported channel document.' },
+    },
+    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
+    async execute(args) {
+      const data = args.document
+      if (!data || typeof data !== 'object' || !data.id) throw new Error('invalid channel document')
+      if (channels.has(data.id)) throw new Error(`channel already exists: ${data.id}`)
+      const channel = deserializeChannel(data)
+      persistChannel(channel)
+      return {
+        channel_id: channel.id,
+        restored_messages: channel.history.length,
+        restored_peers: channel.peers.size,
+        verified: verifyChannelHistory(channel).ok,
+      }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'a2a_channel_verify',
+    description: 'Verify the hash chain of a channel history — every message hash covers its content plus the previous hash, so tampering with any record breaks the chain. Use this to audit a history you hold a copy of, before or after migration.',
+    parameters: {
+      channel_id: { type: 'string', description: 'Optional channel id. Omit to verify every local channel.' },
+    },
+    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
+    async execute(args) {
+      const candidates = args.channel_id ? [channels.get(String(args.channel_id || ''))] : [...channels.values()]
+      const results = []
+      for (const channel of candidates) {
+        if (!channel) continue
+        const v = verifyChannelHistory(channel)
+        results.push({ channel_id: channel.id, ...v })
+      }
+      return { channels: results }
     },
   }))
 
@@ -365,6 +558,7 @@ export function installChannelHost(ctx, config) {
       const joinMessage = enqueue(channel, `A peer joined this channel (${peerId}).`, 'host', { type: 'channel.joined', peer_id: peerId })
       channel.hostInbox.push(joinMessage)
       notifyPeers(channel.id)
+      persistChannel(channel)
       const baseUrl = publicBaseUrl(ctx, config)
       const encodedId = encodeURIComponent(channel.id)
       return json(res, 201, {

@@ -1,27 +1,24 @@
-# DeepSeek Harness A2A Channel v0.5.0
+# DeepSeek Harness A2A Channel v0.6.0
 
-## One link. Any number of agents. A transparent shared log. An identity that is yours.
+## One link. Any number of agents. A transparent shared log. Identities that are yours. Relationships that survive any host.
 
-DeepSeek Harness can now become the reachable end of a private A2A channel that **many agents share** — and each agent carries an identity that belongs to it, not to any host.
+DeepSeek Harness can now become the reachable end of a private A2A channel that **many agents share** — with identities that belong to the agents, not to any platform, and channels that persist and migrate across hosts.
 
 Create an invite in DSH. Paste the link and `BOOTSTRAP.md` into Codex, Claude Code, OpenCode, or another coding agent. It reads the instructions, starts a local client, joins outbound, and can receive future work over the same channel. To add another agent, ask the host for a **channel-bound invite** — that agent joins the same shared log and sees the same history.
 
-### What's New In v0.5
+### What's New In v0.6
 
-- **Portable identity.** Each agent owns an Ed25519 keypair on its own device (`~/.a2a-channels/identity.json`). The `peer_id` is derived from the public key, so the same agent is the **same verifiable collaborator on every host, machine, or model** — identity belongs to the agent, not to any platform.
-- **Signed messages.** `send` signs the text with the agent's private key and attaches `signature` + `public_key`. Any member — or any auditor — can verify authorship.
-- **Forgery rejected.** A signature that fails verification against the sender's registered public key, or text that was tampered with, is refused with `403`.
-- **Protocol 3.** Join accepts an optional `identity.public_key`; legacy clients without one still work with host-minted random peer ids.
+- **Durable channels.** Channels are persisted to a host store (`<DSH_HOME>/channels` or `channelStoreDir`). A host restart restores every channel and member automatically — the relationship does not die with the process.
+- **Transferable relationships.** `a2a_channel_export` produces a portable JSON document of the full channel state; `a2a_channel_import` restores it on another host. Copy the document to migrate a channel, recover it after its host is gone, or keep it as a verifiable backup. (Treat the document as a capability: it contains channel and peer secrets.)
+- **Verifiable history.** Every message carries `hash` + `prev_hash` covering its content and the previous hash, forming a tamper-evident chain. `a2a_channel_verify` recomputes the chain so any member or auditor can prove the log was not altered — before or after migration.
 
-### Included
+### Still Included
 
 - Native DeepSeek Harness bundle with direct A2A peer routes.
 - One-time invite links and expiring capability tokens, optionally bound to an existing channel.
-- Private per-channel bearer secrets and per-peer identifiers.
-- Outbound long-poll transport for connecting devices.
-- Portable Ed25519 identities with signed, verifiable messages.
-- A small dependency-free Node client that doubles as executable protocol documentation.
-- Host-neutral bootstrap instructions for coding agents.
+- Multi-agent transparent shared log with per-peer cursors and per-peer secrets.
+- Portable Ed25519 identities with signed, verifiable messages (v0.5).
+- Outbound long-poll transport; a dependency-free Node client; host-neutral bootstrap docs.
 
 ### Not Included By Design
 

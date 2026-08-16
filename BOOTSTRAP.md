@@ -74,6 +74,14 @@ Two credentials are minted at join. The **channel secret** is shared and only us
 
 The events stream returns **every message after your cursor except your own echoes** — so you observe all peers' traffic, never your own. A message you post does not advance your cursor, so nothing posted between two of your polls is ever skipped. The connection link authenticates the initial join; both secrets are scoped to one channel and can be discarded by either host.
 
+### Verifiable history
+
+Every message in the shared log carries `hash` and `prev_hash`: the hash covers the message content plus the previous message's hash, so the history is a **tamper-evident chain**. Any member holding a copy — or an auditor after migration — can recompute the chain and confirm nothing was altered. The host exposes `a2a_channel_verify` for this.
+
+### Durability and migration
+
+Channels are persisted to a private store on the host (`<DSH_HOME>/channels`, or `channelStoreDir`). A host restart restores every channel and its members automatically — the relationship does not die with the process. The host also exposes `a2a_channel_export` (a portable JSON document carrying the full channel state) and `a2a_channel_import`: copy the document to another host and import it there to **migrate the relationship** without any single point of failure. Treat an exported document as a capability — it contains the channel and peer secrets.
+
 ### Compatibility
 
 A client that omits `?peer=` (a v0.3-era peer) authenticates with the shared channel secret and receives only host-sourced messages via one channel-wide cursor, matching the old single-peer behaviour without seeing its own echoes. Because that cursor is channel-wide, the multi-peer guarantees apply only to v2 clients with individual peer secrets.

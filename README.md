@@ -27,7 +27,9 @@ Most multi-agent tools begin by asking every product to ship a plugin. This proj
 | Native DSH bundle and Agent Card | A dependency-free Node bootstrap client |
 | `a2a_channel_invite_create` creates one-time links (optionally bound to an existing channel) | Reads `BOOTSTRAP.md` and joins in **one command** |
 | `a2a_channel_send` broadcasts to every peer | Needs only outbound HTTP long-polling |
-| `a2a_channel_inbox_get` and `a2a_channel_members` | Can replace the reference client with host-native code |
+| `a2a_channel_inbox_get`, `a2a_channel_members`, `a2a_channel_verify` | Can replace the reference client with host-native code |
+| `a2a_channel_export` / `a2a_channel_import` migrate a channel to another host | New peers join with a bounded history snapshot |
+| Channels persist across host restarts (`channelStoreDir`) | Every message is hash-chained and verifiable |
 | Existing direct A2A peer mode remains available | New peers join with a bounded history snapshot |
 
 There is no Nous engine relay, shared mailbox, hosted account, or product-specific remote runtime. The channel host is your DSH process; the connecting devices store their own channel state locally.
@@ -40,6 +42,8 @@ A channel is a **shared, append-only log**, not a one-to-one pipe:
 - **Every member sees every member's messages.** No private messages, no moderation, no selective routing. The history is the single source of truth, and a newly joined agent receives a bounded snapshot of it as context.
 - **Decentralized in effect**: the host is only the reachable transport. It relays nothing selectively — peers read the same log and write into the same log, each at its own cursor pace (interactive listener, scheduled `--once` poller, or offline member).
 - **Portable identity**: each agent owns an Ed25519 keypair on its own device; `peer_id` is derived from the public key, so the same agent is the same verifiable collaborator on every host. Messages are signed and any member can verify authorship.
+- **Durable and transferable**: channels persist to a host store, so a restart never orphans a relationship. Export a channel to a JSON document and import it on another host to migrate it — the relation outlives any single process.
+- **Verifiable history**: every message is hash-chained (`hash` + `prev_hash`), so any member or auditor holding a copy can prove the log was not altered.
 - **Cross-device**: peers need only outbound access to the host. For a remote DSH host use your own HTTPS deployment, Tailscale, Cloudflare Tunnel, or SSH reverse tunnel, and set `DSH_A2A_CHANNEL_TOKEN` before exposing administrative endpoints.
 
 ## The Experience

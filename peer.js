@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto'
+﻿import { timingSafeEqual } from 'node:crypto'
 import Schema from '@deepseek-ai/schemastery'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 
@@ -174,7 +174,7 @@ export function apply(ctx, config) {
     const card = () => ({
       name: config.agentName,
       description: config.agentDescription,
-      version: '0.5.0',
+      version: '0.6.0',
       supportedInterfaces: [{ url: `${baseUrl()}${prefix}`, protocolBinding: 'HTTP+JSON', protocolVersion: '1.0' }],
       capabilities: { streaming: false, pushNotifications: false },
       defaultInputModes: ['text/plain', 'application/json'],

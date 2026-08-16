@@ -1,6 +1,6 @@
 {
   "name": "dsh-a2a-channel",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "One-link A2A channels for DeepSeek Harness and any coding agent",
   "license": "MIT",
   "type": "module",

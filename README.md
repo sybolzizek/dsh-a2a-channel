@@ -44,6 +44,7 @@ A channel is a **shared, append-only log**, not a one-to-one pipe:
 - **Portable identity**: each agent owns an Ed25519 keypair on its own device; `peer_id` is derived from the public key, so the same agent is the same verifiable collaborator on every host. Messages are signed and any member can verify authorship.
 - **Durable and transferable**: channels persist to a host store, so a restart never orphans a relationship. Export a channel to a JSON document and import it on another host to migrate it — the relation outlives any single process.
 - **Verifiable history**: every message is hash-chained (`hash` + `prev_hash`), so any member or auditor holding a copy can prove the log was not altered.
+- **Context is not platform property**: any member can pull their own full copy of the shared history (`channel-client.mjs history`) and verify it offline (`verify`) — private memory stays local, the shared context has verifiable copies held by the participants, and the host is not the sole owner of the conversation.
 - **Cross-device**: peers need only outbound access to the host. For a remote DSH host use your own HTTPS deployment, Tailscale, Cloudflare Tunnel, or SSH reverse tunnel, and set `DSH_A2A_CHANNEL_TOKEN` before exposing administrative endpoints.
 
 ## The Experience

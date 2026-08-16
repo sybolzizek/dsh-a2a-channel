@@ -72,7 +72,7 @@ function verifySignature(publicKeyBase64, text, signatureBase64) {
 }
 
 function usage() {
-  throw new Error('usage: channel-client.mjs join --url <a2a://join?...> [--state <file>] [--identity <file>] [--on-message <command>] | listen --state <file> [--on-message <command>] [--once] | send --state <file> --text <text>')
+  throw new Error('usage: channel-client.mjs join --url <a2a://join?...> [--state <file>] [--identity <file>] [--on-message <command>] | listen --state <file> [--on-message <command>] [--once] | send --state <file> --text <text> | history --state <file> [--out <file>] | verify --file <history-copy>')
 }
 
 // Flags that take no value. Anything else is a required option: a missing
@@ -82,7 +82,7 @@ const BOOLEAN_FLAGS = new Set(['once'])
 
 // Options that must have a value; checked after parsing so a missing value
 // fails loud with usage instead of misbehaving downstream.
-const REQUIRED_VALUE_FLAGS = new Set(['url', 'state', 'text', 'on-message', 'identity'])
+const REQUIRED_VALUE_FLAGS = new Set(['url', 'state', 'text', 'on-message', 'identity', 'out', 'file'])
 
 function args(argv) {
   const values = {}
@@ -342,9 +342,70 @@ function installShutdownHandlers() {
   return controller.signal
 }
 
+// Recompute the hash chain over a local copy of the channel history. Returns
+// { ok, checked, head_hash } — ok is false if any record's hash or linkage is
+// broken, meaning the copy was altered after it was fetched.
+function verifyLocalHistory(history) {
+  let prevHash = null
+  for (const message of history) {
+    const canonical = JSON.stringify({
+      id: message.id,
+      sequence: message.sequence,
+      text: message.text,
+      source: message.source,
+      metadata: message.metadata ?? {},
+      created_at: message.created_at,
+      prev_hash: prevHash,
+    })
+    const expected = createHash('sha256').update(canonical).digest('hex')
+    if (message.hash !== expected) return { ok: false, checked: message.sequence, head_hash: null }
+    prevHash = message.hash
+  }
+  return { ok: true, checked: history.length, head_hash: prevHash }
+}
+
+// Pull a member's own verifiable COPY of the shared history and store it
+// locally. This is not a consumption stream: the server does not advance this
+// peer's cursor, so the copy can be re-fetched or audited at any time while
+// the live listener keeps working independently.
+async function history(values) {
+  if (!values.state) usage()
+  const state = JSON.parse(await readFile(resolve(values.state), 'utf8'))
+  const historyUrl = new URL(state.events_url)
+  historyUrl.pathname = historyUrl.pathname.replace(/\/events$/, '/history')
+  historyUrl.searchParams.delete('wait_ms')
+  const response = await requestJson(historyUrl.toString(), {
+    headers: { Authorization: `Bearer ${state.peer_secret || state.channel_secret}` },
+  })
+  const copy = {
+    version: 1,
+    channel_id: state.channel_id,
+    fetched_at: new Date().toISOString(),
+    messages: response.messages || [],
+    head_hash: response.head_hash || null,
+    member_count: response.member_count,
+  }
+  const verified = verifyLocalHistory(copy.messages)
+  const outPath = resolve(values.out || defaultStateFile(`${state.channel_id}.history.json`))
+  await writeState(outPath, copy)
+  process.stdout.write(`${JSON.stringify({ channel_id: state.channel_id, messages: copy.messages.length, verified: verified.ok, head_hash: verified.head_hash, saved_to: outPath })}\n`)
+}
+
+// Verify a locally saved history copy (produced by the history command)
+// against its own hash chain. Works fully offline: no server contact.
+async function verify(values) {
+  if (!values.file) usage()
+  const copy = JSON.parse(await readFile(resolve(values.file), 'utf8'))
+  const messages = Array.isArray(copy.messages) ? copy.messages : []
+  const result = verifyLocalHistory(messages)
+  process.stdout.write(`${JSON.stringify({ channel_id: copy.channel_id, ...result })}\n`)
+}
+
 const [command, ...rest] = process.argv.slice(2)
 const values = args(rest)
 if (command === 'join') await join(values)
 else if (command === 'send') await send(values)
 else if (command === 'listen') await listen(values)
+else if (command === 'history') await history(values)
+else if (command === 'verify') await verify(values)
 else usage()

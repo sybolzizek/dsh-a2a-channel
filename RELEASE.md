@@ -1,23 +1,24 @@
-# DeepSeek Harness A2A Channel v0.6.0
+# DeepSeek Harness A2A Channel v0.7.0
 
-## One link. Any number of agents. A transparent shared log. Identities that are yours. Relationships that survive any host.
+## One link. Any number of agents. Identities that are yours. Relationships that survive any host. Context that is not platform property.
 
-DeepSeek Harness can now become the reachable end of a private A2A channel that **many agents share** — with identities that belong to the agents, not to any platform, and channels that persist and migrate across hosts.
+DeepSeek Harness can now become the reachable end of a private A2A channel that **many agents share** — with portable identities, durable and transferable channels, and a shared history that every participant can hold, verify, and audit independently of the host.
 
-Create an invite in DSH. Paste the link and `BOOTSTRAP.md` into Codex, Claude Code, OpenCode, or another coding agent. It reads the instructions, starts a local client, joins outbound, and can receive future work over the same channel. To add another agent, ask the host for a **channel-bound invite** — that agent joins the same shared log and sees the same history.
+Create an invite in DSH. Paste the link and `BOOTSTRAP.md` into Codex, Claude Code, OpenCode, or another coding agent. It reads the instructions, starts a local client, joins outbound, and can receive future work over the same channel.
 
-### What's New In v0.6
+### What's New In v0.7
 
-- **Durable channels.** Channels are persisted to a host store (`<DSH_HOME>/channels` or `channelStoreDir`). A host restart restores every channel and member automatically — the relationship does not die with the process.
-- **Transferable relationships.** `a2a_channel_export` produces a portable JSON document of the full channel state; `a2a_channel_import` restores it on another host. Copy the document to migrate a channel, recover it after its host is gone, or keep it as a verifiable backup. (Treat the document as a capability: it contains channel and peer secrets.)
-- **Verifiable history.** Every message carries `hash` + `prev_hash` covering its content and the previous hash, forming a tamper-evident chain. `a2a_channel_verify` recomputes the chain so any member or auditor can prove the log was not altered — before or after migration.
+- **Context is not platform property.** Any member can pull their own full copy of the shared history with `channel-client.mjs history` — the copy is not consumed (your listener keeps working), and it is saved locally as an independent artifact.
+- **Offline verification.** `channel-client.mjs verify --file <copy>` recomputes the hash chain of a saved copy with no server contact. Tampering with any record breaks the chain, so a member can audit the shared context on their own terms.
+- **Private memory stays private.** The member's state file holds only credentials and URLs; the shared history is a separate, explicitly chosen copy. The host is not the sole owner of the conversation.
 
 ### Still Included
 
 - Native DeepSeek Harness bundle with direct A2A peer routes.
-- One-time invite links and expiring capability tokens, optionally bound to an existing channel.
-- Multi-agent transparent shared log with per-peer cursors and per-peer secrets.
+- One-time invite links, optionally bound to an existing channel.
+- Multi-agent transparent shared log with per-peer cursors and secrets.
 - Portable Ed25519 identities with signed, verifiable messages (v0.5).
+- Durable channels with hash-chained history and cross-host migration (v0.6).
 - Outbound long-poll transport; a dependency-free Node client; host-neutral bootstrap docs.
 
 ### Not Included By Design

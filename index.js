@@ -134,7 +134,7 @@ async function delegate(args, exec, config, options = {}) {
     ...(sharedContext === undefined ? {} : { sharedContext }),
     ...(protocol === undefined ? {} : { protocol }),
     ...(conversationId ? { conversationId } : {}),
-    source: { runtime: 'deepseek-harness', plugin: 'dsh-a2a-channel', version: '0.6.0' },
+    source: { runtime: 'deepseek-harness', plugin: 'dsh-a2a-channel', version: '0.7.0' },
   }
   if (jsonByteLength(bridgeMetadata) > config.maxSharedContextBytes) {
     throw new Error(`shared_context and protocol exceed ${config.maxSharedContextBytes} bytes`)

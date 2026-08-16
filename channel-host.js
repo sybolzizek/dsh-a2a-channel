@@ -637,6 +637,20 @@ export function installChannelHost(ctx, config) {
         notifyPeers(channel.id)
         return json(res, 202, { accepted: true, channel_id: channel.id, message })
       }
+      if (action === 'history' && req.method === 'GET') {
+        // A member's own verifiable COPY of the shared log: the full history,
+        // including the requester's own messages. This is not a consumption
+        // stream — the cursor is untouched — so a member can hold an
+        // auditable copy of the channel's context without consuming anything.
+        const records = channel.history
+        const head = records.length ? records[records.length - 1].hash : null
+        return json(res, 200, {
+          channel_id: channel.id,
+          messages: records,
+          member_count: channel.peers.size,
+          head_hash: head,
+        })
+      }
       if (action === 'events' && req.method === 'GET') {
         // Compute the pending batch FIRST. Only when it is empty do we wait
         // for a notify; after waking we recompute. A backlog is never held up

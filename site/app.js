@@ -6,13 +6,18 @@ const scenarios = {
   },
   join: {
     label: "PEER BOOTSTRAP", state: "JOINED",
-    code: "node channel-client.mjs join \\\n  --url 'a2a://join?invite=••••••'\n\n→ local channel secret saved",
-    copy: "The other machine joins once and stores its own state. It only needs an outbound connection."
+    code: "node channel-client.mjs join \\\n  --url 'a2a://join?invite=••••••'\n\n→ peer id + channel secret saved locally",
+    copy: "The first agent joins outbound and stores its own identity. It only needs an outbound connection."
+  },
+  invite: {
+    label: "CHANNEL-BOUND INVITE", state: "2 MEMBERS",
+    code: "a2a_channel_invite_create({\n  channel_id: \"channel-…\"\n})\n\n→ a2a://join?channel=channel-…",
+    copy: "The host mints another invite bound to the same channel. Agent B joins the shared log — and sees everything Agent A saw."
   },
   work: {
     label: "CHANNEL EVENT", state: "LISTENING",
-    code: "node channel-client.mjs listen \\\n  --state ~/.a2a-channels/channel.json\n\n← { type: \"message\", text: \"…\" }",
-    copy: "Both agents retain their own tools and permissions. The channel carries only work they choose to send."
+    code: "node channel-client.mjs listen \\\n  --state ~/.a2a-channels/channel.json\n\n← { source: \"peer-b\", text: \"…\" }",
+    copy: "Every member pulls the same log at its own pace. Your own echoes are filtered; everything else is shared."
   }
 };
 
@@ -33,9 +38,9 @@ steps.forEach((button) => button.addEventListener("click", () => {
   copy.textContent = scenario.copy;
 }));
 
-document.querySelector(".copy").addEventListener("click", async (event) => {
+document.querySelectorAll(".copy").forEach((button) => button.addEventListener("click", async (event) => {
   await navigator.clipboard.writeText(event.currentTarget.dataset.copy);
   event.currentTarget.textContent = "Copied";
   event.currentTarget.dataset.copied = "true";
   setTimeout(() => { event.currentTarget.textContent = "Copy"; delete event.currentTarget.dataset.copied; }, 1400);
-});
+}));

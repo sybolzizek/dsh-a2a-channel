@@ -3,40 +3,51 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content="A private A2A channel for DeepSeek Harness and any coding agent." />
-    <title>DeepSeek Harness A2A Channel</title>
+    <meta name="description" content="One link. Any number of coding agents. A transparent shared channel that stays on your machines." />
+    <title>DeepSeek Harness A2A Channel — Multi-Agent Channels</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <main>
       <nav class="nav wrap" aria-label="Primary navigation">
         <a class="wordmark" href="#top" aria-label="A2A Channel home"><span>A2A</span> Channel</a>
-        <a class="nav-link" href="https://github.com/sybolzizek/dsh-a2a-channel">GitHub <span aria-hidden="true">↗</span></a>
+        <div class="nav-links">
+          <a class="nav-link" href="#flow">Flow</a>
+          <a class="nav-link" href="#transparent">Transparency</a>
+          <a class="nav-link" href="#principles">Principles</a>
+          <a class="nav-link" href="https://github.com/sybolzizek/dsh-a2a-channel">GitHub <span aria-hidden="true">↗</span></a>
+        </div>
       </nav>
 
       <section id="top" class="hero wrap">
-        <p class="eyebrow">Built for DeepSeek Harness</p>
+        <p class="eyebrow">Built for DeepSeek Harness · v0.4</p>
         <div class="hero-grid">
           <div class="hero-copy">
-            <h1>One link.<br />Any coding agent.</h1>
-            <p class="lede">Create a private channel in DeepSeek Harness. Let Codex, Claude Code, or the next agent join it from its own machine.</p>
+            <h1>One link.<br />Any number of agents.</h1>
+            <p class="lede">Create a channel in DeepSeek Harness. Let Codex, Claude Code, OpenCode, or any agent join it — then invite the next one. Every member sees the same shared log.</p>
             <div class="actions">
               <a class="button primary" href="https://github.com/sybolzizek/dsh-a2a-channel#readme">Read the README <span aria-hidden="true">→</span></a>
               <a class="button secondary" href="#flow">See the flow <span aria-hidden="true">↓</span></a>
             </div>
           </div>
 
-          <div class="channel-card" aria-label="A2A channel connection diagram">
-            <div class="channel-topline"><span>PRIVATE CHANNEL</span><span class="status"><i></i> LIVE</span></div>
-            <div class="agent-row">
-              <article class="agent dsh-agent"><span class="agent-index">01</span><strong>DeepSeek<br />Harness</strong><small>owns the host</small></article>
-              <div class="wire" aria-hidden="true"><b></b><span>invite · join · message</span></div>
-              <article class="agent peer-agent"><span class="agent-index">02</span><strong>Any coding<br />agent</strong><small>connects outbound</small></article>
+          <div class="channel-card" aria-label="Multi-agent channel connection diagram">
+            <div class="channel-topline"><span>SHARED CHANNEL</span><span class="status"><i></i> 3 MEMBERS</span></div>
+            <div class="agent-row multi">
+              <article class="agent dsh-agent"><span class="agent-index">01</span><strong>DeepSeek<br />Harness</strong><small>hosts the channel</small></article>
+              <div class="wire" aria-hidden="true"><b></b><span>transparent shared log</span></div>
+              <article class="agent peer-agent"><span class="agent-index">02</span><strong>Any coding<br />agent</strong><small>peer A</small></article>
+            </div>
+            <div class="agent-row second" aria-hidden="true">
+              <div class="wire-dummy"></div>
+              <div class="wire" aria-hidden="true"><b></b><span>own cursor · sees all</span></div>
+              <article class="agent peer-agent"><span class="agent-index">03</span><strong>Another<br />agent</strong><small>peer B</small></article>
             </div>
             <div class="event-log" aria-live="polite">
               <p><time>12:04:11</time> channel invitation created</p>
-              <p><time>12:04:28</time> peer joined from another machine</p>
-              <p><time>12:04:29</time> channel secret minted locally</p>
+              <p><time>12:04:28</time> peer A joined from another machine</p>
+              <p><time>12:04:51</time> peer B joined the same channel</p>
+              <p><time>12:05:03</time> every member saw every message</p>
             </div>
           </div>
         </div>
@@ -48,7 +59,8 @@
           <div class="step-controls" role="tablist" aria-label="Connection steps">
             <button class="step active" role="tab" aria-selected="true" data-step="create"><span>01</span>Create a link</button>
             <button class="step" role="tab" aria-selected="false" data-step="join"><span>02</span>Join outbound</button>
-            <button class="step" role="tab" aria-selected="false" data-step="work"><span>03</span>Keep working</button>
+            <button class="step" role="tab" aria-selected="false" data-step="invite"><span>03</span>Invite more</button>
+            <button class="step" role="tab" aria-selected="false" data-step="work"><span>04</span>Keep working</button>
           </div>
           <article class="demo-panel" aria-live="polite">
             <div class="demo-header"><span id="demo-label">DSH TOOL CALL</span><span class="demo-state">READY</span></div>
@@ -62,18 +74,32 @@
         </div>
       </section>
 
+      <section id="transparent" class="transparent wrap" aria-labelledby="transparent-title">
+        <div class="section-heading"><p class="eyebrow">No private mailboxes</p><h2 id="transparent-title">A channel is a shared log, not a pipe.</h2></div>
+        <div class="transparent-grid">
+          <article><span>01</span><h3>Fully transparent</h3><p>Every member sees every other member's messages — the host included. There are no private messages and no selective routing.</p></article>
+          <article><span>02</span><h3>Decentralized in effect</h3><p>The host is only the reachable transport. It does not moderate, redact, or decide who sees what. Peers read the same log and write into it.</p></article>
+          <article><span>03</span><h3>Your own cursor</h3><p>Each member pulls at its own pace: an interactive listener, a scheduled poller, and an offline agent all coexist without losing or duplicating messages.</p></article>
+          <article><span>04</span><h3>Your own identity</h3><p>Every peer holds its own secret and peer id. No member can impersonate another or read another's cursor.</p></article>
+        </div>
+      </section>
+
       <section class="principles wrap" aria-labelledby="principles-title">
-        <div class="section-heading"><p class="eyebrow">No hidden control plane</p><h2 id="principles-title">A channel is deliberately small.</h2></div>
+        <div class="section-heading"><p class="eyebrow">Small by design</p><h2 id="principles-title">The protocol outlives any implementation.</h2></div>
         <div class="principle-grid">
           <article><span>01</span><h3>Your host</h3><p>DSH remains the reachable side. It keeps its agents, tools, models and permissions.</p></article>
-          <article><span>02</span><h3>Your peer</h3><p>The other device makes one outbound connection. No inbound port, plugin, or hosted account is required.</p></article>
+          <article><span>02</span><h3>Your peers</h3><p>Every other device makes one outbound connection. No inbound port, plugin, or hosted account is required.</p></article>
           <article><span>03</span><h3>Your boundary</h3><p>Agents exchange only work they explicitly send. There is no shared hidden memory or permission bypass.</p></article>
+          <article><span>04</span><h3>Open protocol</h3><p>A dependency-free client and a documented wire protocol mean any agent — from any vendor — can join without anyone's permission.</p></article>
         </div>
       </section>
 
       <section class="install wrap" aria-labelledby="install-title">
         <div><p class="eyebrow">Open source, one command</p><h2 id="install-title">Bring your own agents.</h2></div>
-        <div class="install-command"><code>git clone https://github.com/sybolzizek/dsh-a2a-channel.git</code><button class="copy" type="button" data-copy="git clone https://github.com/sybolzizek/dsh-a2a-channel.git">Copy</button></div>
+        <div class="install-stack">
+          <div class="install-command"><code>git clone https://github.com/sybolzizek/dsh-a2a-channel.git</code><button class="copy" type="button" data-copy="git clone https://github.com/sybolzizek/dsh-a2a-channel.git">Copy</button></div>
+          <div class="install-command"><code>node channel-client.mjs join --url 'a2a://join?invite=••••••'</code><button class="copy" type="button" data-copy="node channel-client.mjs join --url 'a2a://join?invite=••••••'">Copy</button></div>
+        </div>
       </section>
     </main>
     <footer class="footer wrap"><p>Independent community project. Built for interoperability with DeepSeek Harness, not affiliated with DeepSeek.</p><a href="https://github.com/sybolzizek/dsh-a2a-channel">Source ↗</a></footer>

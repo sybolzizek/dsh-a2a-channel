@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto'
+import { timingSafeEqual, createHash, verify as cryptoVerify } from 'node:crypto'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 function normalizePrefix(value) {
@@ -81,6 +81,25 @@ function textFrom(body) {
 
 function output(value) {
   return JSON.stringify(value, null, 2)
+}
+
+// Derive a stable, portable peer_id from an Ed25519 public key (SPKI DER,
+// base64). The same identity presents the same peer_id to every host it
+// joins; a host never issues the identity, only registers it.
+function derivePeerId(publicKeyBase64) {
+  const digest = createHash('sha256').update(Buffer.from(publicKeyBase64, 'base64')).digest('hex')
+  return `peer-${digest.slice(0, 16)}`
+}
+
+// Verify an Ed25519 signature (base64) over UTF-8 text against a public key
+// (SPKI DER, base64). Returns true only for a genuine signature.
+function verifySignature(publicKeyBase64, text, signatureBase64) {
+  try {
+    const key = { key: Buffer.from(publicKeyBase64, 'base64'), format: 'der', type: 'spki' }
+    return cryptoVerify(null, Buffer.from(text, 'utf8'), key, Buffer.from(signatureBase64, 'base64'))
+  } catch {
+    return false
+  }
 }
 
 // How many history messages a newly joined peer receives as its context
@@ -272,6 +291,9 @@ export function installChannelHost(ctx, config) {
           peer_id: peerId,
           cursor: peer.cursor,
           caught_up: peer.cursor >= channel.history.length,
+          // The verifiable identity claim, when the peer brought one.
+          public_key: peer.public_key,
+          portable: peer.public_key !== undefined,
         })),
       }
     },
@@ -317,7 +339,12 @@ export function installChannelHost(ctx, config) {
       } else {
         channel = createChannel()
       }
-      const peerId = `peer-${crypto.randomUUID().slice(0, 12)}`
+      // The joiner presents its portable public key; the peer_id is derived
+      // from it, so the same agent is the same collaborator on every host.
+      // A legacy client (no identity) falls back to a host-minted random id,
+      // preserving v0.4 behaviour for existing peers.
+      const presented = body.identity?.public_key
+      const peerId = presented ? derivePeerId(String(presented)) : `peer-${crypto.randomUUID().slice(0, 12)}`
       // Unforgeable per-peer credential. A member must present this secret
       // (not the shared channel secret) to act as this peer, so no member can
       // advance another's cursor or post under another's identity.
@@ -328,7 +355,13 @@ export function installChannelHost(ctx, config) {
       // so the snapshot and the first events response do not overlap.
       const snapshot = channel.history.slice(-HISTORY_SNAPSHOT_LIMIT)
       const cursor = channel.history.length ? channel.history[channel.history.length - 1].sequence : 0
-      channel.peers.set(peerId, { cursor, secret: peerSecret })
+      channel.peers.set(peerId, {
+        cursor,
+        secret: peerSecret,
+        // The public key is the identity's verifiable claim. Messages signed
+        // with its private key can be checked against it by any member.
+        public_key: presented ? String(presented) : undefined,
+      })
       const joinMessage = enqueue(channel, `A peer joined this channel (${peerId}).`, 'host', { type: 'channel.joined', peer_id: peerId })
       channel.hostInbox.push(joinMessage)
       notifyPeers(channel.id)
@@ -339,7 +372,7 @@ export function installChannelHost(ctx, config) {
         channel_secret: channel.secret,
         peer_id: peerId,
         peer_secret: peerSecret,
-        protocol: 2,
+        protocol: 3,
         member_count: channel.peers.size,
         history: snapshot,
         send_url: `${baseUrl}${prefix}/${encodedId}/messages?peer=${encodeURIComponent(peerId)}`,
@@ -382,6 +415,16 @@ export function installChannelHost(ctx, config) {
         }
         const text = textFrom(body)
         if (!text) return json(res, 400, { detail: 'text or message.parts text required' })
+        // Verify authorship when the sender presents a signature and its
+        // registered public key. A signature that fails verification is a
+        // 403 — never accepted as the named peer. Unsigned messages (legacy
+        // clients) are still accepted and labelled by their authenticated
+        // transport identity.
+        if (peer?.public_key && typeof body.signature === 'string') {
+          if (!verifySignature(peer.public_key, text, body.signature)) {
+            return json(res, 403, { detail: 'signature verification failed' })
+          }
+        }
         // Anonymous senders (no peer query, e.g. legacy clients) are labelled
         // "peer" so the transparent log still records who is talking. A
         // peer-authenticated sender is recorded under its own peer id. The
@@ -389,6 +432,13 @@ export function installChannelHost(ctx, config) {
         // advancement, so a message posted between two of the sender's polls
         // is never skipped (see the events branch).
         const message = enqueue(channel, text, peer ? peerQuery : 'peer', body.metadata)
+        // Carry the signed authorship claim on the message so every member
+        // can verify it (transparency extends to authenticity, not just
+        // visibility).
+        if (typeof body.signature === 'string' && typeof body.public_key === 'string') {
+          message.signature = body.signature
+          message.public_key = body.public_key
+        }
         channel.hostInbox.push(message)
         notifyPeers(channel.id)
         return json(res, 202, { accepted: true, channel_id: channel.id, message })

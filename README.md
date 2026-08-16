@@ -39,6 +39,7 @@ A channel is a **shared, append-only log**, not a one-to-one pipe:
 - **Any number of agents** can join the same channel. The first invite creates it; channel-bound invites add agents B, C, ... to it — on the same device or across devices.
 - **Every member sees every member's messages.** No private messages, no moderation, no selective routing. The history is the single source of truth, and a newly joined agent receives a bounded snapshot of it as context.
 - **Decentralized in effect**: the host is only the reachable transport. It relays nothing selectively — peers read the same log and write into the same log, each at its own cursor pace (interactive listener, scheduled `--once` poller, or offline member).
+- **Portable identity**: each agent owns an Ed25519 keypair on its own device; `peer_id` is derived from the public key, so the same agent is the same verifiable collaborator on every host. Messages are signed and any member can verify authorship.
 - **Cross-device**: peers need only outbound access to the host. For a remote DSH host use your own HTTPS deployment, Tailscale, Cloudflare Tunnel, or SSH reverse tunnel, and set `DSH_A2A_CHANNEL_TOKEN` before exposing administrative endpoints.
 
 ## The Experience

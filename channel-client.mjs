@@ -3,9 +3,76 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { spawn } from 'node:child_process'
+import { createHash, generateKeyPairSync, sign as cryptoSign, verify as cryptoVerify } from 'node:crypto'
+
+// ---------------------------------------------------------------------------
+// Portable identity. An agent owns an Ed25519 keypair that lives on ITS
+// device, never on the host. The public key is the identity: peer_id is
+// derived from it, so the same agent keeps the same peer_id across hosts,
+// machines, and model swaps. Messages are signed with the private key, and
+// any member can verify authorship with the public key. The host only
+// *registers* the identity at join; it never issues it.
+// ---------------------------------------------------------------------------
+
+function defaultIdentityFile() {
+  return resolve(homedir(), '.a2a-channels', 'identity.json')
+}
+
+function derivePeerId(publicKeyBase64) {
+  const digest = createHash('sha256').update(Buffer.from(publicKeyBase64, 'base64')).digest('hex')
+  return `peer-${digest.slice(0, 16)}`
+}
+
+// Load an existing identity or generate a new one. The private key never
+// leaves this device. Returns { public_key, private_key, peer_id }.
+async function loadOrCreateIdentity(identityPath) {
+  const path = resolve(identityPath || defaultIdentityFile())
+  try {
+    const existing = JSON.parse(await readFile(path, 'utf8'))
+    if (existing?.public_key && existing?.private_key) {
+      return { ...existing, peer_id: derivePeerId(existing.public_key) }
+    }
+  } catch {
+    // missing or unreadable -> generate below
+  }
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
+  const identity = {
+    version: 1,
+    public_key: publicKey.export({ type: 'spki', format: 'der' }).toString('base64'),
+    private_key: privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64'),
+  }
+  identity.peer_id = derivePeerId(identity.public_key)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, `${JSON.stringify(identity, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+  return identity
+}
+
+// Sign a canonical string with the identity's private key (Ed25519).
+function signText(privateKeyBase64, text) {
+  const key = {
+    key: Buffer.from(privateKeyBase64, 'base64'),
+    format: 'der',
+    type: 'pkcs8',
+  }
+  return cryptoSign(null, Buffer.from(text, 'utf8'), key).toString('base64')
+}
+
+// Verify a signature against a public key; returns true/false.
+function verifySignature(publicKeyBase64, text, signatureBase64) {
+  try {
+    const key = {
+      key: Buffer.from(publicKeyBase64, 'base64'),
+      format: 'der',
+      type: 'spki',
+    }
+    return cryptoVerify(null, Buffer.from(text, 'utf8'), key, Buffer.from(signatureBase64, 'base64'))
+  } catch {
+    return false
+  }
+}
 
 function usage() {
-  throw new Error('usage: channel-client.mjs join --url <a2a://join?...> [--state <file>] [--on-message <command>] | listen --state <file> [--on-message <command>] [--once] | send --state <file> --text <text>')
+  throw new Error('usage: channel-client.mjs join --url <a2a://join?...> [--state <file>] [--identity <file>] [--on-message <command>] | listen --state <file> [--on-message <command>] [--once] | send --state <file> --text <text>')
 }
 
 // Flags that take no value. Anything else is a required option: a missing
@@ -15,7 +82,7 @@ const BOOLEAN_FLAGS = new Set(['once'])
 
 // Options that must have a value; checked after parsing so a missing value
 // fails loud with usage instead of misbehaving downstream.
-const REQUIRED_VALUE_FLAGS = new Set(['url', 'state', 'text', 'on-message'])
+const REQUIRED_VALUE_FLAGS = new Set(['url', 'state', 'text', 'on-message', 'identity'])
 
 function args(argv) {
   const values = {}
@@ -93,18 +160,27 @@ async function join(values) {
   const token = invitation.searchParams.get('token')
   const path = invitation.searchParams.get('path') || '/a2a/channels/join'
   if (!host || !token) throw new Error('join URL is missing host or token')
+  // Load (or create) this agent's portable identity and present its public
+  // key to the host. The host derives the peer_id from the public key, so
+  // this agent is the same collaborator on any host it joins.
+  const identity = await loadOrCreateIdentity(values.identity)
   const joined = await requestJson(new URL(path, host).toString(), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token }),
+    body: JSON.stringify({ token, identity: { public_key: identity.public_key } }),
   })
   const stateFile = resolve(values.state || defaultStateFile(joined.channel_id))
   const state = {
-    version: 2,
+    version: 3,
     channel_id: joined.channel_id,
     channel_secret: joined.channel_secret,
     peer_id: joined.peer_id,
     peer_secret: joined.peer_secret,
+    identity: {
+      public_key: identity.public_key,
+      private_key: identity.private_key,
+      peer_id: identity.peer_id,
+    },
     send_url: joined.send_url,
     events_url: joined.events_url,
     state_file: stateFile,
@@ -134,10 +210,17 @@ async function join(values) {
 async function send(values) {
   if (!values.state || !values.text) usage()
   const state = JSON.parse(await readFile(resolve(values.state), 'utf8'))
+  // Sign the message with the agent's own private key so any member can
+  // verify authorship. The private key stays on this device.
+  const body = { text: values.text }
+  if (state.identity?.private_key && state.identity?.public_key) {
+    body.signature = signText(state.identity.private_key, values.text)
+    body.public_key = state.identity.public_key
+  }
   const response = await requestJson(state.send_url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${state.peer_secret || state.channel_secret}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text: values.text }),
+    body: JSON.stringify(body),
   })
   process.stdout.write(`${JSON.stringify(response)}\n`)
 }

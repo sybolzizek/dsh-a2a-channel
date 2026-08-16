@@ -566,7 +566,7 @@ export function installChannelHost(ctx, config) {
         channel_secret: channel.secret,
         peer_id: peerId,
         peer_secret: peerSecret,
-        protocol: 3,
+        protocol: 4,
         member_count: channel.peers.size,
         history: snapshot,
         send_url: `${baseUrl}${prefix}/${encodedId}/messages?peer=${encodeURIComponent(peerId)}`,

@@ -83,7 +83,9 @@ This is deliberately not a universal agent runtime. DSH keeps its own agents, to
 
 The connection link is a short-lived capability secret. Joining consumes it and mints a separate channel secret. Every later message and poll needs that secret. Delete local state or restart the host to end a channel.
 
-See [BOOTSTRAP.md](BOOTSTRAP.md) for the exact host-neutral instructions and wire protocol.
+## The Protocol Is The Product
+
+The wire protocol is an independent, implementation-neutral specification — see **[protocol.md](protocol.md)**. DeepSeek Harness, Codex, Claude Code, and OpenCode are all just **implementations** of it; any agent that can read the spec and speak HTTP can join, without anyone's permission. The reference client (`channel-client.mjs`) and host (`channel-host.js`) are one implementation of the spec, not the spec itself. See [BOOTSTRAP.md](BOOTSTRAP.md) for the exact host-neutral joining instructions.
 
 ## Direct A2A Mode
 

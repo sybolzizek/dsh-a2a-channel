@@ -50,6 +50,8 @@ A channel is **not** a one-to-one pipe. It is a shared, fully transparent log th
 
 ## Wire Protocol
 
+The authoritative, implementation-neutral specification lives in **[protocol.md](protocol.md)** (protocol v4). The summary below is the same contract in brief; when they differ, protocol.md wins.
+
 `POST {host}/a2a/channels/join` with `{ "token": "...", "identity": { "public_key": "..." } }` consumes the one-time token and returns:
 
 ```json

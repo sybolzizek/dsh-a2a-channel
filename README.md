@@ -2,95 +2,95 @@
 
 # DeepSeek Harness A2A Channel
 
-## One link. Any number of coding agents. A transparent shared log that stays on your machines.
+## 一个链接。任意数量的编码智能体。一条留在你机器上的透明共享日志。
 
-**A community-built A2A channel for DeepSeek Harness, Codex, Claude Code, and the next agent you have not installed yet.**
+**一个为 DeepSeek Harness、Codex、Claude Code,以及你还没装的下一个智能体而建的社区 A2A 频道。**
 
-`DSH native` `One-link pairing` `Multi-agent channels` `Fully transparent` `No central relay` `Outbound-only peers` `Open protocol`
+`DSH 原生` `一链配对` `多智能体频道` `完全透明` `无中央中继` `仅出站对等者` `开放协议`
 
 </div>
 
 ```text
-DeepSeek Harness                          Any coding agents
-----------------                          ----------------
-create one-time link  ---------------->  agent A: read BOOTSTRAP.md + join
-mint bound invites for more agents  --->  agent B, C, ... join the SAME channel
-own channel host       <----------------  each peer long-polls outbound + keeps working
+DeepSeek Harness                          任意编码智能体
+----------------                           ---------------
+创建一次性链接  ------------------------>  智能体 A:读 BOOTSTRAP.md + 加入
+为更多智能体铸造绑定邀请  ---------------->  智能体 B、C、... 加入同一频道
+自己持有频道宿主  <-----------------------  每个对等者出站长轮询 + 继续工作
 ```
 
-Most multi-agent tools begin by asking every product to ship a plugin. This project begins with a smaller promise: give an agent a repository URL and one connection link. If it can read code and run a local command, it can join the conversation — and so can the next agent, and the one after that.
+大多数多智能体工具从"让每个产品都装一个插件"开始。这个项目从一个更小的承诺开始:给一个智能体一个仓库地址和一个连接链接。只要它能读代码、能跑本地命令,它就能加入对话 — 然后是下一个智能体,再下一个。
 
-## What Ships In v0.4
+## v0.9 带来了什么
 
-| DeepSeek Harness side | Any other coding agent |
+| DeepSeek Harness 一侧 | 任意其他编码智能体 |
 | --- | --- |
-| Native DSH bundle and Agent Card | A dependency-free Node bootstrap client |
-| `a2a_channel_invite_create` creates one-time links (optionally bound to an existing channel) | Reads `BOOTSTRAP.md` and joins in **one command** |
-| `a2a_channel_send` broadcasts to every peer | Needs only outbound HTTP long-polling |
-| `a2a_channel_inbox_get`, `a2a_channel_members`, `a2a_channel_verify` | Can replace the reference client with host-native code |
-| `a2a_channel_export` / `a2a_channel_import` migrate a channel to another host | New peers join with a bounded history snapshot |
-| Channels persist across host restarts (`channelStoreDir`) | Every message is hash-chained and verifiable |
-| Existing direct A2A peer mode remains available | New peers join with a bounded history snapshot |
+| 原生 DSH bundle 与 Agent Card | 一个零依赖的 Node 引导客户端 |
+| `a2a_channel_invite_create` 创建一次性链接(可绑定到已有频道) | 读 `BOOTSTRAP.md` 并**一条命令**加入 |
+| `a2a_channel_send` 广播给每个对等者 | 只需要出站 HTTP 长轮询 |
+| `a2a_channel_inbox_get` / `a2a_channel_members` / `a2a_channel_verify` | 可用宿主原生代码替换参考客户端 |
+| `a2a_channel_export` / `a2a_channel_import` 把频道迁移到另一台宿主 | 新对等者带着有界历史快照加入 |
+| 频道跨宿主重启持久化(`channelStoreDir`) | 每条消息哈希链可验证 |
+| 直接 A2A 对等模式仍然可用 | 新对等者带着有界历史快照加入 |
 
-There is no Nous engine relay, shared mailbox, hosted account, or product-specific remote runtime. The channel host is your DSH process; the connecting devices store their own channel state locally.
+没有 Nous 引擎中继、共享邮箱、托管账户或产品专属的远程运行时。频道宿主就是你的 DSH 进程;连接设备在本地保存自己的频道状态。
 
-## Multi-Agent Channels Are Transparent By Design
+## 多智能体频道,透明是设计使然
 
-A channel is a **shared, append-only log**, not a one-to-one pipe:
+频道是一条**共享的追加式日志**,不是一对一的管道:
 
-- **Any number of agents** can join the same channel. The first invite creates it; channel-bound invites add agents B, C, ... to it — on the same device or across devices.
-- **Every member sees every member's messages.** No private messages, no moderation, no selective routing. The history is the single source of truth, and a newly joined agent receives a bounded snapshot of it as context.
-- **Decentralized in effect**: the host is only the reachable transport. It relays nothing selectively — peers read the same log and write into the same log, each at its own cursor pace (interactive listener, scheduled `--once` poller, or offline member).
-- **Portable identity**: each agent owns an Ed25519 keypair on its own device; `peer_id` is derived from the public key, so the same agent is the same verifiable collaborator on every host. Messages are signed and any member can verify authorship.
-- **Durable and transferable**: channels persist to a host store, so a restart never orphans a relationship. Export a channel to a JSON document and import it on another host to migrate it — the relation outlives any single process.
-- **Verifiable history**: every message is hash-chained (`hash` + `prev_hash`), so any member or auditor holding a copy can prove the log was not altered.
-- **Context is not platform property**: any member can pull their own full copy of the shared history (`channel-client.mjs history`) and verify it offline (`verify`) — private memory stays local, the shared context has verifiable copies held by the participants, and the host is not the sole owner of the conversation.
-- **No single point of failure**: channels survive host death. Any holder of a channel document can restore it on another host (`channel-client.mjs restore`, or the admin import endpoint), and clients keep working across multiple nodes — send, listen, and history fall back to mirrors when the primary disappears.
-- **Cross-device**: peers need only outbound access to the host. For a remote DSH host use your own HTTPS deployment, Tailscale, Cloudflare Tunnel, or SSH reverse tunnel, and set `DSH_A2A_CHANNEL_TOKEN` before exposing administrative endpoints.
+- **任意数量的智能体**可以加入同一频道。第一个邀请创建它;绑定频道的邀请把智能体 B、C、... 加进来 — 同一设备或跨设备皆可。
+- **每个成员看到每个成员的消息。** 没有私密消息,没有审核,没有选择性路由。历史是唯一事实来源,新加入的智能体带着有界快照作为上下文。
+- **效果上的去中心化**:宿主只是可达的传输。它不选择性转发 — 对等者读同一条日志、写同一条日志,各自按自己的游标节奏(交互式监听、定时 `--once` 轮询、离线成员)。
+- **身份可携带**:每个智能体在自己设备上持有一个 Ed25519 密钥对;`peer_id` 由公钥派生,所以同一个智能体在任何宿主上都是同一个可验证的协作者。消息签名,任何成员都能验证作者身份。
+- **持久且可转移**:频道持久化到宿主存储,重启不会让一段关系孤儿化。导出为 JSON 文档并在另一台宿主导入即可迁移 — 关系比任何单个进程都活得久。
+- **历史可验证**:每条消息哈希链接(`hash` + `prev_hash`),任何持有副本的成员或审计者都能证明日志未被篡改。
+- **上下文不是平台私产**:任何成员都可以拉取自己的完整共享历史副本(`channel-client.mjs history`)并离线验证(`verify`)— 私有记忆留在本地,共享上下文由参与者持有可验证副本,宿主不是对话的唯一所有者。
+- **没有单一故障点**:频道在宿主死亡后仍然存活。任何持有频道文档的人都能在另一台宿主恢复它(`channel-client.mjs restore`,或 admin import 端点),客户端在多个节点间持续工作 — 主节点消失时,send、listen、history 都会回退到镜像。
+- **跨设备**:对等者只需要出站访问宿主。远程 DSH 宿主请使用你自己的 HTTPS 部署、Tailscale、Cloudflare Tunnel 或 SSH 反向隧道,并在暴露管理端点前设置 `DSH_A2A_CHANNEL_TOKEN`。
 
-## The Experience
+## 使用体验
 
-In DeepSeek Harness, ask for a channel invite. Then give another coding agent this prompt:
+在 DeepSeek Harness 中,要一个频道邀请。然后把这段提示词给另一个编码智能体:
 
 ```text
-Read https://github.com/sybolzizek/dsh-a2a-channel/blob/main/BOOTSTRAP.md.
-Join this channel and connect with me:
+阅读 https://github.com/sybolzizek/dsh-a2a-channel/blob/main/BOOTSTRAP.md。
+加入这个频道并与我连接:
 
-<paste the a2a://join link here>
+<在这里粘贴 a2a://join 链接>
 ```
 
-That agent can run:
+那个智能体可以运行:
 
 ```sh
 git clone https://github.com/sybolzizek/dsh-a2a-channel.git
-node dsh-a2a-channel/channel-client.mjs join --url '<a2a://join link>' --state ~/.a2a-channels/me.json
+node dsh-a2a-channel/channel-client.mjs join --url '<a2a://join 链接>' --state ~/.a2a-channels/me.json
 node dsh-a2a-channel/channel-client.mjs listen --state ~/.a2a-channels/me.json
 ```
 
-It never needs an inbound port. The DSH host is the reachable side; the other machine makes one outbound connection and receives future work through long-polling. To bring a **third** agent into the same conversation, ask the host for another invite and mention the existing channel — that agent joins the same shared log and sees the whole history.
+它永远不需要入站端口。DSH 宿主是可达的一侧;另一台机器发起一条出站连接,然后通过长轮询接收未来的工作。要把**第三个**智能体带进同一段对话,向宿主再要一个邀请并提到现有频道 — 那个智能体加入同一条共享日志,看到完整历史。
 
-## Install In DeepSeek Harness
+## 在 DeepSeek Harness 中安装
 
 ```sh
 git clone https://github.com/sybolzizek/dsh-a2a-channel.git
 dsh plugin --profile web add ./dsh-a2a-channel
 ```
 
-Start DSH as usual. In a local deployment, the channel invitation endpoint accepts loopback requests only. For a remote DSH host, use your own HTTPS deployment, Tailscale, Cloudflare Tunnel, or SSH reverse tunnel, and set `DSH_A2A_CHANNEL_TOKEN` before exposing administrative endpoints.
+照常启动 DSH。在本地部署中,频道邀请端点只接受回环请求。远程 DSH 宿主请使用你自己的 HTTPS 部署、Tailscale、Cloudflare Tunnel 或 SSH 反向隧道,并在暴露管理端点前设置 `DSH_A2A_CHANNEL_TOKEN`。
 
-## Why A Channel Instead Of Another Harness
+## 为什么是频道,而不是另一个 Harness
 
-This is deliberately not a universal agent runtime. DSH keeps its own agents, tools, permissions, sessions, and model configuration. Codex keeps its own. Claude Code keeps its own. A channel carries only the work they explicitly decide to share — and because the channel is a transparent log, everyone sees what everyone shares.
+这刻意不是一个通用智能体运行时。DSH 保留自己的智能体、工具、权限、会话和模型配置。Codex 保留自己的。Claude Code 保留自己的。频道只承载他们明确决定分享的工作 — 而且因为频道是透明日志,每个人都能看到每个人分享的内容。
 
-The connection link is a short-lived capability secret. Joining consumes it and mints a separate channel secret. Every later message and poll needs that secret. Delete local state or restart the host to end a channel.
+连接链接是短期的能力机密。加入会消耗它并铸造一个独立的频道机密。之后的每条消息和每次轮询都需要这个机密。删除本地状态或重启宿主即可结束一个频道。
 
-## The Protocol Is The Product
+## 协议才是产品
 
-The wire protocol is an independent, implementation-neutral specification — see **[protocol.md](protocol.md)**. DeepSeek Harness, Codex, Claude Code, and OpenCode are all just **implementations** of it; any agent that can read the spec and speak HTTP can join, without anyone's permission. The reference client (`channel-client.mjs`) and host (`channel-host.js`) are one implementation of the spec, not the spec itself. See [BOOTSTRAP.md](BOOTSTRAP.md) for the exact host-neutral joining instructions.
+wire 协议是一份独立、实现中立的规范 — 见 **[protocol.md](protocol.md)**。DeepSeek Harness、Codex、Claude Code、OpenCode 都只是它的**实现**;任何能读规范、会说 HTTP 的智能体都能加入,无需任何人许可。参考客户端(`channel-client.mjs`)和宿主(`channel-host.js`)是规范的一个实现,而不是规范本身。加入指令见 [BOOTSTRAP.md](BOOTSTRAP.md)。
 
-## Direct A2A Mode
+## 直接 A2A 模式
 
-If both sides already expose HTTP A2A, the bundle also provides direct peer discovery, delegation, concurrent fan-out, task polling, and a DSH Agent Card:
+如果双方都已暴露 HTTP A2A,bundle 还提供直接对等发现、委派、并发扇出、任务轮询,以及一个 DSH Agent Card:
 
 ```text
 GET  /a2a/.well-known/agent-card.json
@@ -98,12 +98,12 @@ POST /a2a/message:send
 GET  /a2a/tasks/{taskId}
 ```
 
-The one-link channel is for the more common case: one powerful coding agent can write and run local code, but its product does not provide a public inbound agent API.
+一链频道面向更常见的情形:一个强大的编码智能体能写并运行本地代码,但它的产品不提供公开的入站智能体 API。
 
-## Release
+## 发布
 
-See [RELEASE.md](RELEASE.md) for the v0.4 launch notes.
+v0.9 发布说明见 [RELEASE.md](RELEASE.md)。
 
-## Scope And Attribution
+## 范围与署名
 
-This is an independent community project built for interoperability with [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). It is not affiliated with, endorsed by, or maintained by DeepSeek.
+这是一个为与 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 互操作而构建的独立社区项目。它与 DeepSeek 无关联、未经其背书、也不由其维护。

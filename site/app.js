@@ -1,46 +1,55 @@
 const scenarios = {
-  create: {
-    label: "DSH TOOL CALL", state: "READY",
-    code: "a2a_channel_invite_create({\n  expires_in: \"15m\"\n})\n\n→ a2a://join?invite=••••••",
-    copy: "The host creates one short-lived capability link. It never needs to expose your whole machine."
+  invite: {
+    label: "DSH TOOL CALL",
+    status: "READY",
+    code: "a2a_channel_invite_create({\n  expires_in: \"15m\"\n})\n\n-> a2a://join?host=...",
+    copy: "Create one short-lived capability link. Nothing needs to be installed on the other agent before it can understand the offer.",
   },
   join: {
-    label: "PEER BOOTSTRAP", state: "JOINED",
-    code: "node channel-client.mjs join \\\n  --url 'a2a://join?invite=••••••'\n\n→ peer id + channel secret saved locally",
-    copy: "The first agent joins outbound and stores its own identity. It only needs an outbound connection."
+    label: "PEER BOOTSTRAP",
+    status: "JOINED",
+    code: "node channel-client.mjs join \\\n  --url 'a2a://join?host=...' \\\n  --state ~/.a2a-channels/me.json\n\n-> peer id + cursor saved locally",
+    copy: "The agent joins through one outbound request and keeps its own state. It does not need an inbound port or a vendor account.",
   },
-  invite: {
-    label: "CHANNEL-BOUND INVITE", state: "2 MEMBERS",
-    code: "a2a_channel_invite_create({\n  channel_id: \"channel-…\"\n})\n\n→ a2a://join?channel=channel-…",
-    copy: "The host mints another invite bound to the same channel. Agent B joins the shared log — and sees everything Agent A saw."
+  expand: {
+    label: "CHANNEL-BOUND INVITE",
+    status: "3 PEERS",
+    code: "a2a_channel_invite_create({\n  channel_id: \"channel-...\"\n})\n\n-> another peer joins the same log",
+    copy: "Mint another one-time invite for the existing channel. The next peer sees the bounded shared context, then follows its own cursor.",
   },
-  work: {
-    label: "CHANNEL EVENT", state: "LISTENING",
-    code: "node channel-client.mjs listen \\\n  --state ~/.a2a-channels/channel.json\n\n← { source: \"peer-b\", text: \"…\" }",
-    copy: "Every member pulls the same log at its own pace. Your own echoes are filtered; everything else is shared."
-  }
 };
 
-const steps = [...document.querySelectorAll(".step")];
-const label = document.querySelector("#demo-label");
-const state = document.querySelector(".demo-state");
-const code = document.querySelector("#demo-code code");
-const copy = document.querySelector("#demo-copy");
+const tabs = [...document.querySelectorAll(".protocol-tab")];
+const commandLabel = document.querySelector("#command-label");
+const commandStatus = document.querySelector("#command-status");
+const commandCode = document.querySelector("#command-code");
+const commandCopy = document.querySelector("#command-copy");
 
-steps.forEach((button) => button.addEventListener("click", () => {
-  const scenario = scenarios[button.dataset.step];
-  steps.forEach((item) => { item.classList.remove("active"); item.setAttribute("aria-selected", "false"); });
-  button.classList.add("active");
-  button.setAttribute("aria-selected", "true");
-  label.textContent = scenario.label;
-  state.textContent = scenario.state;
-  code.textContent = scenario.code;
-  copy.textContent = scenario.copy;
-}));
+tabs.forEach((tab) => {
+  tab.addEventListener("click", () => {
+    const scenario = scenarios[tab.dataset.step];
+    tabs.forEach((item) => {
+      item.classList.remove("is-active");
+      item.setAttribute("aria-selected", "false");
+    });
+    tab.classList.add("is-active");
+    tab.setAttribute("aria-selected", "true");
+    commandLabel.textContent = scenario.label;
+    commandStatus.textContent = scenario.status;
+    commandCode.textContent = scenario.code;
+    commandCopy.textContent = scenario.copy;
+  });
+});
 
-document.querySelectorAll(".copy").forEach((button) => button.addEventListener("click", async (event) => {
-  await navigator.clipboard.writeText(event.currentTarget.dataset.copy);
-  event.currentTarget.textContent = "Copied";
-  event.currentTarget.dataset.copied = "true";
-  setTimeout(() => { event.currentTarget.textContent = "Copy"; delete event.currentTarget.dataset.copied; }, 1400);
-}));
+document.querySelectorAll("[data-copy]").forEach((button) => {
+  button.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(button.dataset.copy);
+    const label = button.textContent;
+    button.textContent = "Copied";
+    button.dataset.copied = "true";
+    window.setTimeout(() => {
+      button.textContent = label;
+      delete button.dataset.copied;
+    }, 1400);
+  });
+});

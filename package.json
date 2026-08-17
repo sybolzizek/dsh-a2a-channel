@@ -1,17 +1,22 @@
 {
   "name": "dsh-a2a-channel",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "One-link A2A channels for DeepSeek Harness and any coding agent",
   "license": "MIT",
   "type": "module",
   "main": "index.js",
+  "bin": {
+    "a2a-host": "./host.js"
+  },
   "exports": {
     ".": "./index.js",
-    "./peer": "./peer.js"
+    "./peer": "./peer.js",
+    "./host": "./host.js"
   },
   "files": [
     "index.js",
     "peer.js",
+    "host.js",
     "channel-host.js",
     "channel-client.mjs",
     "BOOTSTRAP.md",

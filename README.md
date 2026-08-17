@@ -86,7 +86,19 @@ dsh plugin --profile web add ./dsh-a2a-channel
 
 ## 协议才是产品
 
-wire 协议是一份独立、实现中立的规范 — 见 **[protocol.md](protocol.md)**。DeepSeek Harness、Codex、Claude Code、OpenCode 都只是它的**实现**;任何能读规范、会说 HTTP 的智能体都能加入,无需任何人许可。参考客户端(`channel-client.mjs`)和宿主(`channel-host.js`)是规范的一个实现,而不是规范本身。加入指令见 [BOOTSTRAP.md](BOOTSTRAP.md)。
+wire 协议是一份独立、实现中立的规范 — 见 **[protocol.md](protocol.md)**。DeepSeek Harness、Codex、Claude Code、OpenCode 都只是它的**实现**;任何能读规范、会说 HTTP 的智能体都能加入,无需任何人许可。参考客户端(`channel-client.mjs`)和宿主核心(`channel-host.js`)是规范的一个实现,而不是规范本身。加入指令见 [BOOTSTRAP.md](BOOTSTRAP.md)。
+
+## 任何智能体都可以当宿主
+
+`channel-host.js` 是零依赖的协议核心 — 不 import DSH 的任何东西。DSH 插件(`index.js`)只是把它适配成 DSH 工具;**任何有 Node 的智能体都可以直接跑一个独立宿主**:
+
+```sh
+git clone https://github.com/sybolzizek/dsh-a2a-channel.git
+node host.js --port 3082 --host 0.0.0.0
+# 或 npm i -g dsh-a2a-channel && a2a-host --port 3082
+```
+
+然后它就能铸造邀请、托管频道、接受对等者加入 — 与 DSH 完全相同的协议、相同的能力(透明日志、可携带身份、哈希链、持久化、迁移、公网邀请)。宿主是谁不重要,协议才是产品。
 
 ## 直接 A2A 模式
 

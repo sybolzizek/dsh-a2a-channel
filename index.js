@@ -1,4 +1,4 @@
-import Schema from '@deepseek-ai/schemastery'
+﻿import Schema from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { installChannelHost } from './channel-host.js'
 
@@ -25,7 +25,7 @@ export const Config = Schema.object({
   // Path to the cloudflared binary, used for one-click public invites
   // (a2a_channel_invite_create with public: true). When empty, the host probes
   // PATH then a few common locations. Quick tunnels are temporary and require
-  // no account; the tunnel is only a NAT-piercing transport — messages never
+  // no account; the tunnel is only a NAT-piercing transport 鈥?messages never
   // pass through Cloudflare's storage.
   channelCloudflaredPath: Schema.string().default(''),
 })
@@ -140,7 +140,7 @@ async function delegate(args, exec, config, options = {}) {
     ...(sharedContext === undefined ? {} : { sharedContext }),
     ...(protocol === undefined ? {} : { protocol }),
     ...(conversationId ? { conversationId } : {}),
-    source: { runtime: 'deepseek-harness', plugin: 'dsh-a2a-channel', version: '0.9.0' },
+    source: { runtime: 'deepseek-harness', plugin: 'dsh-a2a-channel', version: '0.10.0' },
   }
   if (jsonByteLength(bridgeMetadata) > config.maxSharedContextBytes) {
     throw new Error(`shared_context and protocol exceed ${config.maxSharedContextBytes} bytes`)

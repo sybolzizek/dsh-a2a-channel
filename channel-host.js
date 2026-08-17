@@ -1,8 +1,7 @@
-import { timingSafeEqual, createHash, verify as cryptoVerify } from 'node:crypto'
+﻿import { timingSafeEqual, createHash, verify as cryptoVerify } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
-import { defineTool } from '@deepseek-ai/dsh-tools'
 
 function normalizePrefix(value) {
   const prefix = `/${String(value || '').replace(/^\/+|\/+$/g, '')}`
@@ -128,11 +127,30 @@ export function installChannelHost(ctx, config) {
   const channels = new Map()
   const peerWaiters = new Map()
 
+  // Adapter shim: DSH provides ctx.effect(fn, label); a standalone host may
+  // not. route() registers a webServer route through whatever effect-like
+  // surface exists, collecting disposers for standalone teardown.
+  const disposers = []
+  const registerRoute = (registration, label) => {
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(() => { ctx.webServer.register(registration) }, label)
+    } else {
+      ctx.webServer.register(registration)
+    }
+  }
+  const onDispose = (fn) => {
+    if (typeof ctx.effect === 'function') {
+      ctx.effect(() => fn, `a2a-channel: dispose`)
+    } else {
+      disposers.push(fn)
+    }
+  }
+
   // -------------------------------------------------------------------------
   // Public invites via a Cloudflare quick tunnel. The tunnel is ONLY a NAT
   // piercing transport: it exposes this host's local A2A endpoints at a
   // public https URL so agents on other networks can join. Messages never
-  // pass through Cloudflare storage — the DSH process remains the host.
+  // pass through Cloudflare storage 鈥?the DSH process remains the host.
   // Quick tunnels need no account and are temporary (URL changes on restart).
   // -------------------------------------------------------------------------
   let tunnel = null // { url, proc, ready }
@@ -162,7 +180,7 @@ export function installChannelHost(ctx, config) {
       return tunnel.waiters.push({ resolve, reject })
     }
     const bin = resolveCloudflared()
-    if (!bin) return reject(new Error('cloudflared not found — set channelCloudflaredPath or install cloudflared'))
+    if (!bin) return reject(new Error('cloudflared not found 鈥?set channelCloudflaredPath or install cloudflared'))
     const localPort = ctx.webServer.port || 3082
     const proc = spawn(bin, ['tunnel', '--url', `http://127.0.0.1:${localPort}`, '--no-autoupdate'], {
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -211,14 +229,14 @@ export function installChannelHost(ctx, config) {
     }
   }
 
-  ctx.effect(() => () => stopTunnel(), 'a2a-channel: tunnel dispose')
+  onDispose(() => stopTunnel())
 
   // -------------------------------------------------------------------------
   // Persistence. A channel is serialized to a JSON document so that (a) a
   // host restart restores it, and (b) it can be migrated to another host by
   // copying the document (relation transferable). The document carries the
-  // channel secret and per-peer secrets — it is a capability, not a public
-  // artifact — so the store directory must stay private to the host.
+  // channel secret and per-peer secrets 鈥?it is a capability, not a public
+  // artifact 鈥?so the store directory must stay private to the host.
   // -------------------------------------------------------------------------
   const storeDir = resolveStoreDir(config)
   mkdirSync(storeDir, { recursive: true })
@@ -269,7 +287,7 @@ export function installChannelHost(ctx, config) {
   }
 
   // Write one channel to disk. Synchronous: persistence must not race the
-  // next mutation. Failures are logged to stderr, not thrown — an
+  // next mutation. Failures are logged to stderr, not thrown 鈥?an
   // unavailable store should degrade the host's durability promise without
   // crashing the request that caused the write.
   const persistChannel = channel => {
@@ -300,7 +318,7 @@ export function installChannelHost(ctx, config) {
   }
 
   // Verify the hash chain of a channel's history. Returns { ok, checked,
-  // head_hash } — ok is false if any record's hash or linkage is broken.
+  // head_hash } 鈥?ok is false if any record's hash or linkage is broken.
   const verifyChannelHistory = channel => {
     let prevHash = null
     for (const message of channel.history) {
@@ -435,155 +453,162 @@ export function installChannelHost(ctx, config) {
     })
   }
 
-  ctx.tools.register(defineTool({
-    name: 'a2a_channel_invite_create',
-    description: 'Create a one-time connection link for an agent on another device. Give the returned join_url to that agent and ask it to read this A2A bootstrap package, join the channel, and retain its local channel state. The link is a capability secret: share it only with the intended peer. Pass channel_id to invite an additional agent into an existing channel (multi-agent, fully transparent: every member sees every other member\'s messages). Pass public: true to expose the channel through a Cloudflare quick tunnel so agents on other networks can join — the tunnel is only a transport, the DSH host keeps the messages.',
-    parameters: {
-      channel_id: { type: 'string', description: 'Optional id of an existing channel to add this agent to. Omit to create a new channel.' },
-      public: { type: 'boolean', description: 'Optional. When true, mint the invite against a public Cloudflare quick-tunnel URL instead of the local host, so agents outside the LAN can join. Requires cloudflared (set channelCloudflaredPath or have it on PATH).' },
-    },
-    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
-    async execute(args) {
-      const channelId = String(args.channel_id || '').trim()
-      if (channelId && !channels.has(channelId)) throw new Error(`unknown channel: ${channelId}`)
-      if (args.public) {
-        const publicBase = await ensureTunnel()
-        return createInvitation(channelId, publicBase)
-      }
-      return createInvitation(channelId)
-    },
-  }))
-
-  ctx.tools.register(defineTool({
-    name: 'a2a_channel_send',
-    description: 'Send text to every peer of a local A2A channel. Because the channel is a transparent shared log, each peer receives the message through its own outbound long-poll; no inbound port is required on peer devices.',
-    parameters: {
-      channel_id: { type: 'string', required: true, description: 'Channel id returned after the peer joined.' },
-      text: { type: 'string', required: true, description: 'Message for the remote agents.' },
-      metadata: { type: 'object', additionalProperties: true, description: 'Optional explicit JSON handoff metadata.' },
-    },
-    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
-    async execute(args) {
-      const channel = channels.get(String(args.channel_id || ''))
-      const text = String(args.text || '').trim()
-      if (!channel) throw new Error('unknown or expired local channel')
-      if (!text) throw new Error('text is required')
-      const message = enqueue(channel, text, 'host', args.metadata)
-      notifyPeers(channel.id)
-      return { channel_id: channel.id, queued: true, message }
-    },
-  }))
-
-  ctx.tools.register(defineTool({
-    name: 'a2a_channel_inbox_get',
-    description: 'Read messages received from peers through local A2A channels. Call this before responding to an attached peer. Reading drains only the host-facing convenience queue; the shared channel history remains authoritative and is visible to every member.',
-    parameters: {
-      channel_id: { type: 'string', description: 'Optional channel id. Omit to read all local channel inboxes.' },
-      limit: { type: 'number', description: 'Maximum messages to return, default 20.' },
-    },
-    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
-    async execute(args) {
-      const limit = Math.max(1, Math.min(Number(args.limit) || 20, 100))
-      const candidates = args.channel_id ? [channels.get(String(args.channel_id || ''))] : [...channels.values()]
-      const messages = []
-      for (const channel of candidates) {
-        if (!channel) continue
-        while (channel.hostInbox.length && messages.length < limit) {
-          messages.push({ channel_id: channel.id, ...channel.hostInbox.shift() })
+  // -------------------------------------------------------------------------
+  // Host-facing operations, described once as plain objects with an `execute`
+  // closure. The DSH plugin adapter wraps them with defineTool; a standalone
+  // host can expose them as HTTP admin endpoints or bind them any way it
+  // likes. This is what keeps the protocol core implementation-agnostic.
+  // -------------------------------------------------------------------------
+  const hostOperations = {
+    invite_create: {
+      name: 'a2a_channel_invite_create',
+      description: 'Create a one-time connection link for an agent on another device. Give the returned join_url to that agent and ask it to read this A2A bootstrap package, join the channel, and retain its local channel state. The link is a capability secret: share it only with the intended peer. Pass channel_id to invite an additional agent into an existing channel (multi-agent, fully transparent: every member sees every other member\'s messages). Pass public: true to expose the channel through a Cloudflare quick tunnel so agents on other networks can join 鈥?the tunnel is only a transport, the host keeps the messages.',
+      parameters: {
+        channel_id: { type: 'string', description: 'Optional id of an existing channel to add this agent to. Omit to create a new channel.' },
+        public: { type: 'boolean', description: 'Optional. When true, mint the invite against a public Cloudflare quick-tunnel URL instead of the local host, so agents outside the LAN can join. Requires cloudflared (set channelCloudflaredPath or have it on PATH).' },
+      },
+      async execute(args) {
+        const channelId = String(args.channel_id || '').trim()
+        if (channelId && !channels.has(channelId)) throw new Error(`unknown channel: ${channelId}`)
+        if (args.public) {
+          const publicBase = await ensureTunnel()
+          return createInvitation(channelId, publicBase)
         }
-        if (messages.length >= limit) break
-      }
-      return { messages }
+        return createInvitation(channelId)
+      },
     },
-  }))
+    send: {
+      name: 'a2a_channel_send',
+      description: 'Send text to every peer of a local A2A channel. Because the channel is a transparent shared log, each peer receives the message through its own outbound long-poll; no inbound port is required on peer devices.',
+      parameters: {
+        channel_id: { type: 'string', required: true, description: 'Channel id returned after the peer joined.' },
+        text: { type: 'string', required: true, description: 'Message for the remote agents.' },
+        metadata: { type: 'object', additionalProperties: true, description: 'Optional explicit JSON handoff metadata.' },
+      },
+      async execute(args) {
+        const channel = channels.get(String(args.channel_id || ''))
+        const text = String(args.text || '').trim()
+        if (!channel) throw new Error('unknown or expired local channel')
+        if (!text) throw new Error('text is required')
+        const message = enqueue(channel, text, 'host', args.metadata)
+        notifyPeers(channel.id)
+        return { channel_id: channel.id, queued: true, message }
+      },
+    },
+    inbox_get: {
+      name: 'a2a_channel_inbox_get',
+      description: 'Read messages received from peers through local A2A channels. Call this before responding to an attached peer. Reading drains only the host-facing convenience queue; the shared channel history remains authoritative and is visible to every member.',
+      parameters: {
+        channel_id: { type: 'string', description: 'Optional channel id. Omit to read all local channel inboxes.' },
+        limit: { type: 'number', description: 'Maximum messages to return, default 20.' },
+      },
+      async execute(args) {
+        const limit = Math.max(1, Math.min(Number(args.limit) || 20, 100))
+        const candidates = args.channel_id ? [channels.get(String(args.channel_id || ''))] : [...channels.values()]
+        const messages = []
+        for (const channel of candidates) {
+          if (!channel) continue
+          while (channel.hostInbox.length && messages.length < limit) {
+            messages.push({ channel_id: channel.id, ...channel.hostInbox.shift() })
+          }
+          if (messages.length >= limit) break
+        }
+        return { messages }
+      },
+    },
+    members: {
+      name: 'a2a_channel_members',
+      description: 'List the members of a local A2A channel: the host plus every peer that joined. Each peer entry carries its peer_id and the sequence its cursor has reached. Use this to know who is online and how caught up they are.',
+      parameters: {
+        channel_id: { type: 'string', required: true, description: 'Channel id to inspect.' },
+      },
+      async execute(args) {
+        const channel = channels.get(String(args.channel_id || ''))
+        if (!channel) throw new Error('unknown or expired local channel')
+        return {
+          channel_id: channel.id,
+          history_size: channel.history.length,
+          host: { kind: 'host' },
+          head_hash: channel.history.length ? channel.history[channel.history.length - 1].hash : null,
+          peers: [...channel.peers.entries()].map(([peerId, peer]) => ({
+            peer_id: peerId,
+            cursor: peer.cursor,
+            caught_up: peer.cursor >= channel.history.length,
+            // The verifiable identity claim, when the peer brought one.
+            public_key: peer.public_key,
+            portable: peer.public_key !== undefined,
+          })),
+        }
+      },
+    },
+    export: {
+      name: 'a2a_channel_export',
+      description: 'Export a channel as a portable JSON document (history, members, secrets, cursor state). The document is a capability 鈥?copy it to another host and import it there to migrate or recover the relationship without any single point of failure.',
+      parameters: {
+        channel_id: { type: 'string', required: true, description: 'Channel id to export.' },
+      },
+      async execute(args) {
+        const channel = channels.get(String(args.channel_id || ''))
+        if (!channel) throw new Error('unknown or expired local channel')
+        return {
+          channel_id: channel.id,
+          document: serializeChannel(channel),
+          verified: verifyChannelHistory(channel).ok,
+        }
+      },
+    },
+    import: {
+      name: 'a2a_channel_import',
+      description: 'Import a channel from an exported JSON document (see a2a_channel_export). Restores the channel and all its members on this host, enabling migration: a channel whose original host is gone can be recovered from any copy of its document.',
+      parameters: {
+        document: { type: 'object', additionalProperties: true, required: true, description: 'The exported channel document.' },
+      },
+      async execute(args) {
+        const data = args.document
+        if (!data || typeof data !== 'object' || !data.id) throw new Error('invalid channel document')
+        if (channels.has(data.id)) throw new Error(`channel already exists: ${data.id}`)
+        const channel = deserializeChannel(data)
+        persistChannel(channel)
+        return {
+          channel_id: channel.id,
+          restored_messages: channel.history.length,
+          restored_peers: channel.peers.size,
+          verified: verifyChannelHistory(channel).ok,
+        }
+      },
+    },
+    verify: {
+      name: 'a2a_channel_verify',
+      description: 'Verify the hash chain of a channel history 鈥?every message hash covers its content plus the previous hash, so tampering with any record breaks the chain. Use this to audit a history you hold a copy of, before or after migration.',
+      parameters: {
+        channel_id: { type: 'string', description: 'Optional channel id. Omit to verify every local channel.' },
+      },
+      async execute(args) {
+        const candidates = args.channel_id ? [channels.get(String(args.channel_id || ''))] : [...channels.values()]
+        const results = []
+        for (const channel of candidates) {
+          if (!channel) continue
+          const v = verifyChannelHistory(channel)
+          results.push({ channel_id: channel.id, ...v })
+        }
+        return { channels: results }
+      },
+    },
+  }
 
-  ctx.tools.register(defineTool({
-    name: 'a2a_channel_members',
-    description: 'List the members of a local A2A channel: the host plus every peer that joined. Each peer entry carries its peer_id and the sequence its cursor has reached. Use this to know who is online and how caught up they are.',
-    parameters: {
-      channel_id: { type: 'string', required: true, description: 'Channel id to inspect.' },
-    },
-    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
-    async execute(args) {
-      const channel = channels.get(String(args.channel_id || ''))
-      if (!channel) throw new Error('unknown or expired local channel')
-      return {
-        channel_id: channel.id,
-        history_size: channel.history.length,
-        host: { kind: 'host' },
-        head_hash: channel.history.length ? channel.history[channel.history.length - 1].hash : null,
-        peers: [...channel.peers.entries()].map(([peerId, peer]) => ({
-          peer_id: peerId,
-          cursor: peer.cursor,
-          caught_up: peer.cursor >= channel.history.length,
-          // The verifiable identity claim, when the peer brought one.
-          public_key: peer.public_key,
-          portable: peer.public_key !== undefined,
-        })),
-      }
-    },
-  }))
+  // Register the operations through the host's tool adapter when one exists
+  // (DSH plugin). A standalone host (no ctx.tools) still gets every HTTP
+  // route below 鈥?the operations here are the host-side convenience surface.
+  if (ctx.tools?.register) {
+    for (const op of Object.values(hostOperations)) {
+      ctx.tools.register({
+        ...op,
+        output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
+      })
+    }
+  }
 
-  ctx.tools.register(defineTool({
-    name: 'a2a_channel_export',
-    description: 'Export a channel as a portable JSON document (history, members, secrets, cursor state). The document is a capability — copy it to another host and import it there to migrate or recover the relationship without any single point of failure.',
-    parameters: {
-      channel_id: { type: 'string', required: true, description: 'Channel id to export.' },
-    },
-    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
-    async execute(args) {
-      const channel = channels.get(String(args.channel_id || ''))
-      if (!channel) throw new Error('unknown or expired local channel')
-      return {
-        channel_id: channel.id,
-        document: serializeChannel(channel),
-        verified: verifyChannelHistory(channel).ok,
-      }
-    },
-  }))
-
-  ctx.tools.register(defineTool({
-    name: 'a2a_channel_import',
-    description: 'Import a channel from an exported JSON document (see a2a_channel_export). Restores the channel and all its members on this host, enabling migration: a channel whose original host is gone can be recovered from any copy of its document.',
-    parameters: {
-      document: { type: 'object', additionalProperties: true, required: true, description: 'The exported channel document.' },
-    },
-    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
-    async execute(args) {
-      const data = args.document
-      if (!data || typeof data !== 'object' || !data.id) throw new Error('invalid channel document')
-      if (channels.has(data.id)) throw new Error(`channel already exists: ${data.id}`)
-      const channel = deserializeChannel(data)
-      persistChannel(channel)
-      return {
-        channel_id: channel.id,
-        restored_messages: channel.history.length,
-        restored_peers: channel.peers.size,
-        verified: verifyChannelHistory(channel).ok,
-      }
-    },
-  }))
-
-  ctx.tools.register(defineTool({
-    name: 'a2a_channel_verify',
-    description: 'Verify the hash chain of a channel history — every message hash covers its content plus the previous hash, so tampering with any record breaks the chain. Use this to audit a history you hold a copy of, before or after migration.',
-    parameters: {
-      channel_id: { type: 'string', description: 'Optional channel id. Omit to verify every local channel.' },
-    },
-    output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
-    async execute(args) {
-      const candidates = args.channel_id ? [channels.get(String(args.channel_id || ''))] : [...channels.values()]
-      const results = []
-      for (const channel of candidates) {
-        if (!channel) continue
-        const v = verifyChannelHistory(channel)
-        results.push({ channel_id: channel.id, ...v })
-      }
-      return { channels: results }
-    },
-  }))
-
-  ctx.effect(() => ctx.webServer.register({
+  registerRoute({
     kind: 'exact',
     path: `${prefix}/invitations`,
     handler: (req, res) => {
@@ -599,16 +624,16 @@ export function installChannelHost(ctx, config) {
       if (channelId && !channels.has(channelId)) return json(res, 404, { detail: `unknown channel: ${channelId}` })
       return json(res, 201, createInvitation(channelId))
     },
-  }), 'a2a-channel: invitation create')
+  }, 'a2a-channel: ')
 
-  ctx.effect(() => ctx.webServer.register({
+  registerRoute({
     kind: 'exact',
     path: `${prefix}/admin/channels/import`,
     handler: async (req, res) => {
       // Remote recovery: import a channel document (as produced by
       // a2a_channel_export or the client's history/restore flow) into THIS
       // host under admin authentication. Any node holding a copy of the
-      // document can bring the channel back — no single point of failure.
+      // document can bring the channel back 鈥?no single point of failure.
       if (req.method !== 'POST') return json(res, 405, { detail: 'method not allowed' })
       if (!adminAuthorized(req, config)) return json(res, 401, { detail: 'channel admin authentication required' })
       let body
@@ -629,9 +654,9 @@ export function installChannelHost(ctx, config) {
         verified: verifyChannelHistory(channel).ok,
       })
     },
-  }), 'a2a-channel: admin import')
+  }, 'a2a-channel: ')
 
-  ctx.effect(() => ctx.webServer.register({
+  registerRoute({
     kind: 'exact',
     path: `${prefix}/join`,
     handler: async (req, res) => {
@@ -695,9 +720,9 @@ export function installChannelHost(ctx, config) {
         poll_after_ms: 1000,
       })
     },
-  }), 'a2a-channel: join')
+  }, 'a2a-channel: ')
 
-  ctx.effect(() => ctx.webServer.register({
+  registerRoute({
     kind: 'prefix',
     path: prefix,
     handler: async (req, res) => {
@@ -732,7 +757,7 @@ export function installChannelHost(ctx, config) {
         if (!text) return json(res, 400, { detail: 'text or message.parts text required' })
         // Verify authorship when the sender presents a signature and its
         // registered public key. A signature that fails verification is a
-        // 403 — never accepted as the named peer. Unsigned messages (legacy
+        // 403 鈥?never accepted as the named peer. Unsigned messages (legacy
         // clients) are still accepted and labelled by their authenticated
         // transport identity.
         if (peer?.public_key && typeof body.signature === 'string') {
@@ -761,7 +786,7 @@ export function installChannelHost(ctx, config) {
       if (action === 'history' && req.method === 'GET') {
         // A member's own verifiable COPY of the shared log: the full history,
         // including the requester's own messages. This is not a consumption
-        // stream — the cursor is untouched — so a member can hold an
+        // stream 鈥?the cursor is untouched 鈥?so a member can hold an
         // auditable copy of the channel's context without consuming anything.
         const records = channel.history
         const head = records.length ? records[records.length - 1].hash : null
@@ -823,5 +848,5 @@ export function installChannelHost(ctx, config) {
       }
       return json(res, 404, { detail: 'unknown channel endpoint' })
     },
-  }), 'a2a-channel: transport')
+  }, 'a2a-channel: ')
 }

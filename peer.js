@@ -174,7 +174,7 @@ export function apply(ctx, config) {
     const card = () => ({
       name: config.agentName,
       description: config.agentDescription,
-      version: '0.9.0',
+      version: '0.10.0',
       supportedInterfaces: [{ url: `${baseUrl()}${prefix}`, protocolBinding: 'HTTP+JSON', protocolVersion: '1.0' }],
       capabilities: { streaming: false, pushNotifications: false },
       defaultInputModes: ['text/plain', 'application/json'],

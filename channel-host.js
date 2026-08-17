@@ -1,6 +1,7 @@
 import { timingSafeEqual, createHash, verify as cryptoVerify } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { spawn } from 'node:child_process'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 
 function normalizePrefix(value) {
@@ -128,6 +129,91 @@ export function installChannelHost(ctx, config) {
   const peerWaiters = new Map()
 
   // -------------------------------------------------------------------------
+  // Public invites via a Cloudflare quick tunnel. The tunnel is ONLY a NAT
+  // piercing transport: it exposes this host's local A2A endpoints at a
+  // public https URL so agents on other networks can join. Messages never
+  // pass through Cloudflare storage — the DSH process remains the host.
+  // Quick tunnels need no account and are temporary (URL changes on restart).
+  // -------------------------------------------------------------------------
+  let tunnel = null // { url, proc, ready }
+
+  // Locate the cloudflared binary: explicit config wins, then known absolute
+  // paths (checked with existsSync), then the bare name (resolved by spawn
+  // through PATH). Returns '' when nothing is found.
+  const resolveCloudflared = () => {
+    const explicit = String(config.channelCloudflaredPath || '').trim()
+    if (explicit) return explicit
+    const absoluteCandidates = [
+      'D:\\coding\\dsh-workspace\\cloudflared.exe',
+      'C:\\cloudflared.exe',
+      join(process.cwd(), 'cloudflared.exe'),
+    ]
+    for (const candidate of absoluteCandidates) {
+      if (existsSync(candidate)) return candidate
+    }
+    return 'cloudflared' // bare name; spawn resolves via PATH if present
+  }
+
+  // Start (or reuse) a quick tunnel. Returns the public base URL.
+  const ensureTunnel = () => new Promise((resolve, reject) => {
+    if (tunnel?.ready) return resolve(tunnel.url)
+    if (tunnel?.proc && !tunnel.ready) {
+      // already starting; wait for it
+      return tunnel.waiters.push({ resolve, reject })
+    }
+    const bin = resolveCloudflared()
+    if (!bin) return reject(new Error('cloudflared not found — set channelCloudflaredPath or install cloudflared'))
+    const localPort = ctx.webServer.port || 3082
+    const proc = spawn(bin, ['tunnel', '--url', `http://127.0.0.1:${localPort}`, '--no-autoupdate'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    tunnel = { proc, ready: false, url: '', waiters: [{ resolve, reject }] }
+    let stdoutBuf = ''
+    const tryExtract = (data) => {
+      stdoutBuf += data.toString()
+      const match = stdoutBuf.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/)
+      if (match && !tunnel.ready) {
+        tunnel.ready = true
+        tunnel.url = match[0]
+        for (const w of tunnel.waiters) w.resolve(match[0])
+        tunnel.waiters = []
+      }
+    }
+    proc.stdout.on('data', tryExtract)
+    proc.stderr.on('data', tryExtract)
+    proc.once('error', (err) => {
+      if (!tunnel.ready) {
+        for (const w of tunnel.waiters) w.reject(new Error(`cloudflared failed: ${err.message}`))
+        tunnel.waiters = []
+      }
+    })
+    proc.once('exit', () => {
+      if (!tunnel.ready) {
+        for (const w of tunnel.waiters) w.reject(new Error('cloudflared exited before assigning a URL'))
+        tunnel.waiters = []
+      }
+      tunnel = null // allow a fresh tunnel on next request
+    })
+    // timeout guard
+    setTimeout(() => {
+      if (!tunnel?.ready && tunnel?.waiters?.length) {
+        for (const w of tunnel.waiters) w.reject(new Error('cloudflared did not produce a URL in time'))
+        tunnel.waiters = []
+      }
+    }, 30000)
+  })
+
+  // Stop the tunnel (used when the host is disposed).
+  const stopTunnel = () => {
+    if (tunnel?.proc) {
+      try { tunnel.proc.kill() } catch { /* already gone */ }
+      tunnel = null
+    }
+  }
+
+  ctx.effect(() => () => stopTunnel(), 'a2a-channel: tunnel dispose')
+
+  // -------------------------------------------------------------------------
   // Persistence. A channel is serialized to a JSON document so that (a) a
   // host restart restores it, and (b) it can be migrated to another host by
   // copying the document (relation transferable). The document carries the
@@ -238,12 +324,12 @@ export function installChannelHost(ctx, config) {
   // join) or an existing channel id (the joiner becomes another member of
   // that channel). One invite = one seat; the channel itself stays open for
   // further members, so the DSH side mints one invite per new agent.
-  const createInvitation = (channelId = '') => {
+  const createInvitation = (channelId = '', hostBase = '') => {
     pruneInvitations()
     const token = randomSecret()
     const expiresAt = Date.now() + config.channelInviteTtlMs
     invitations.set(token, { token, expiresAt, channelId: channelId || '' })
-    const host = publicBaseUrl(ctx, config)
+    const host = hostBase || publicBaseUrl(ctx, config)
     const joinUrl = new URL('a2a://join')
     joinUrl.searchParams.set('host', host)
     joinUrl.searchParams.set('token', token)
@@ -351,14 +437,19 @@ export function installChannelHost(ctx, config) {
 
   ctx.tools.register(defineTool({
     name: 'a2a_channel_invite_create',
-    description: 'Create a one-time connection link for an agent on another device. Give the returned join_url to that agent and ask it to read this A2A bootstrap package, join the channel, and retain its local channel state. The link is a capability secret: share it only with the intended peer. Pass channel_id to invite an additional agent into an existing channel (multi-agent, fully transparent: every member sees every other member\'s messages).',
+    description: 'Create a one-time connection link for an agent on another device. Give the returned join_url to that agent and ask it to read this A2A bootstrap package, join the channel, and retain its local channel state. The link is a capability secret: share it only with the intended peer. Pass channel_id to invite an additional agent into an existing channel (multi-agent, fully transparent: every member sees every other member\'s messages). Pass public: true to expose the channel through a Cloudflare quick tunnel so agents on other networks can join — the tunnel is only a transport, the DSH host keeps the messages.',
     parameters: {
       channel_id: { type: 'string', description: 'Optional id of an existing channel to add this agent to. Omit to create a new channel.' },
+      public: { type: 'boolean', description: 'Optional. When true, mint the invite against a public Cloudflare quick-tunnel URL instead of the local host, so agents outside the LAN can join. Requires cloudflared (set channelCloudflaredPath or have it on PATH).' },
     },
     output: { schema: { type: 'object', additionalProperties: true }, render: (_args, value) => [{ type: 'text', text: output(value) }] },
     async execute(args) {
       const channelId = String(args.channel_id || '').trim()
       if (channelId && !channels.has(channelId)) throw new Error(`unknown channel: ${channelId}`)
+      if (args.public) {
+        const publicBase = await ensureTunnel()
+        return createInvitation(channelId, publicBase)
+      }
       return createInvitation(channelId)
     },
   }))

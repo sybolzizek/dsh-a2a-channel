@@ -1,4 +1,4 @@
-﻿import Schema from '@deepseek-ai/schemastery'
+import Schema from '@deepseek-ai/schemastery'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { installChannelHost } from './channel-host.js'
 
@@ -22,6 +22,12 @@ export const Config = Schema.object({
   // another host) does not orphan the relationship. Defaults to
   // <harness-home>/channels when unset; must be writable by the DSH process.
   channelStoreDir: Schema.string().default(''),
+  // Path to the cloudflared binary, used for one-click public invites
+  // (a2a_channel_invite_create with public: true). When empty, the host probes
+  // PATH then a few common locations. Quick tunnels are temporary and require
+  // no account; the tunnel is only a NAT-piercing transport — messages never
+  // pass through Cloudflare's storage.
+  channelCloudflaredPath: Schema.string().default(''),
 })
 
 const SHARED_CONTEXT_KEY = 'a2aBridge'

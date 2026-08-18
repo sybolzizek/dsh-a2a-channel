@@ -1,4 +1,4 @@
-﻿import { timingSafeEqual, createHash, verify as cryptoVerify } from 'node:crypto'
+import { timingSafeEqual, createHash, verify as cryptoVerify } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -119,6 +119,128 @@ function resolveStoreDir(config) {
   const home = process.env.DSH_HOME
   if (home) return join(home, 'channels')
   return join(process.cwd(), '.a2a-channels-store')
+}
+
+// Self-contained management page. Talks to the documented HTTP endpoints:
+// GET  {prefix}/admin/channels          -> channel + member overview
+// POST {prefix}/invitations             -> mint an invite (query ?channel_id= or ?public=1)
+// Everything is inlined so the page works offline, from any browser, with no
+// build step — and it doubles as a live, human-readable protocol demo.
+function managementPage(prefix, base) {
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A2A Channel 管理台</title>
+<style>
+:root{--ink:#17221f;--paper:#f6f3eb;--line:#cfd3c8;--lime:#c9f254;--coral:#f25d45;--muted:#68716c;--white:#fffdf8}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;line-height:1.5}
+header{padding:22px 28px;border-bottom:1px solid var(--line);display:flex;align-items:baseline;gap:14px}
+header h1{font-size:20px;margin:0}
+header .base{color:var(--muted);font:12px ui-monospace,monospace}
+main{padding:24px 28px;max-width:1000px}
+.refresh{position:sticky;top:0;background:var(--paper);padding:8px 0 14px;display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--line);margin-bottom:18px}
+button{font:inherit;border:1px solid var(--ink);background:var(--white);color:var(--ink);padding:7px 13px;cursor:pointer}
+button.primary{background:var(--ink);color:var(--white)}
+button:disabled{opacity:.45;cursor:default}
+.channel{border:1px solid var(--ink);margin-bottom:18px;background:var(--white)}
+.channel-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:13px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.channel-head code{font:13px ui-monospace,monospace;word-break:break-all}
+.channel-head .meta{color:var(--muted);font-size:12px}
+.members{padding:10px 16px;border-bottom:1px solid var(--line)}
+.member{display:flex;justify-content:space-between;gap:10px;padding:7px 0;font-size:13px;border-bottom:1px dashed var(--line)}
+.member:last-child{border-bottom:0}
+.member .pid{font:12px ui-monospace,monospace;word-break:break-all}
+.member .state{white-space:nowrap}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px}
+.dot.ok{background:#2f9e44}.dot.stale{background:var(--coral)}.dot.host{background:var(--ink)}
+.actions{display:flex;gap:10px;padding:13px 16px;flex-wrap:wrap}
+.invite{margin-top:10px;border-top:1px dashed var(--line);padding-top:10px;display:none}
+.invite.show{display:block}
+.invite input{width:100%;font:12px ui-monospace,monospace;padding:8px;border:1px solid var(--line);background:var(--paper)}
+.empty{color:var(--muted);padding:30px;text-align:center;border:1px dashed var(--line)}
+.err{color:var(--coral);font-size:13px}
+.note{color:var(--muted);font-size:12px;margin-top:14px}
+</style>
+</head>
+<body>
+<header>
+  <h1>A2A Channel 管理台</h1>
+  <span class="base">host: ${esc(base)} · prefix: ${esc(prefix)}</span>
+</header>
+<main>
+  <div class="refresh">
+    <button class="primary" id="refresh">刷新</button>
+    <span id="status" class="note">加载中…</span>
+  </div>
+  <div id="list"><div class="empty">加载频道…</div></div>
+  <p class="note">这是自包含管理页。它直接调用频道协议 HTTP 端点;任何实现该协议的主机都能用同样的页面。公网邀请需要 cloudflared。</p>
+</main>
+<script>
+const base = ${JSON.stringify(base)};
+const prefix = ${JSON.stringify(prefix)};
+const esc = (s) => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+async function j(url, opts) {
+  const r = await fetch(url, opts);
+  if (!r.ok) throw new Error(r.status + ' ' + (await r.text()).slice(0, 200));
+  return r.json();
+}
+async function load() {
+  const status = document.getElementById('status');
+  status.textContent = '加载中…';
+  try {
+    const { channels } = await j(base + prefix + '/admin/channels');
+    render(channels);
+    status.textContent = '已更新 ' + new Date().toLocaleTimeString() + ' · ' + channels.length + ' 个频道';
+  } catch (e) {
+    status.textContent = '';
+    document.getElementById('list').innerHTML = '<div class="err">加载失败: ' + esc(e.message) + '</div>';
+  }
+}
+function render(channels) {
+  const list = document.getElementById('list');
+  if (!channels.length) { list.innerHTML = '<div class="empty">还没有频道。向一个智能体发送邀请即可创建第一个频道。</div>'; return; }
+  list.innerHTML = channels.map(ch => {
+    const peers = ch.peers.map(p =>
+      '<div class="member"><span class="pid">' + esc(p.peer_id) + (p.portable ? ' <span title="可携带身份">🔑</span>' : '') + '</span>' +
+      '<span class="state"><span class="dot ' + (p.caught_up ? 'ok' : 'stale') + '"></span>游标 ' + p.cursor + (p.caught_up ? ' · 已同步' : ' · 落后') + '</span></div>'
+    ).join('');
+    return '<section class="channel">' +
+      '<div class="channel-head"><code>' + esc(ch.channel_id) + '</code>' +
+      '<span class="meta">' + ch.history_size + ' 条消息 · ' + ch.peers.length + ' 个对等者 · head ' + esc(String(ch.head_hash||'').slice(0,12)) + '</span></div>' +
+      '<div class="members"><div class="member"><span class="pid"><span class="dot host"></span>host (本机)</span></div>' + peers + '</div>' +
+      '<div class="actions">' +
+        '<button onclick="invite(\'' + esc(ch.channel_id) + '\',false)">生成局域网邀请</button>' +
+        '<button onclick="invite(\'' + esc(ch.channel_id) + '\',true)">生成公网邀请</button>' +
+      '</div>' +
+      '<div class="invite" id="inv-' + esc(ch.channel_id) + '"><input readonly onclick="this.select()" placeholder="邀请链接将显示在这里"></div>' +
+    '</section>';
+  }).join('');
+}
+async function invite(channelId, pub) {
+  const box = document.getElementById('inv-' + channelId);
+  const input = box.querySelector('input');
+  box.classList.add('show');
+  input.value = '生成中…';
+  try {
+    const url = base + prefix + '/invitations' + (channelId ? '?channel_id=' + encodeURIComponent(channelId) : '') + (pub ? (channelId ? '&' : '?') + 'public=1' : '');
+    const inv = await j(url, { method: 'POST' });
+    input.value = inv.join_url;
+    input.select();
+    try { await navigator.clipboard.writeText(inv.join_url); input.value += ' (已复制)'; } catch {}
+  } catch (e) {
+    input.value = '失败: ' + e.message;
+  }
+}
+document.getElementById('refresh').addEventListener('click', load);
+load();
+setInterval(load, 15000);
+</script>
+</body>
+</html>`
 }
 
 export function installChannelHost(ctx, config) {
@@ -611,17 +733,27 @@ export function installChannelHost(ctx, config) {
   registerRoute({
     kind: 'exact',
     path: `${prefix}/invitations`,
-    handler: (req, res) => {
+    handler: async (req, res) => {
       if (req.method !== 'POST') return json(res, 405, { detail: 'method not allowed' })
       if (!adminAuthorized(req, config)) return json(res, 401, { detail: 'channel admin authentication required' })
       let channelId = ''
+      let isPublic = false
       try {
         const url = new URL(req.url || '/', 'http://a2a.local')
         channelId = String(url.searchParams.get('channel_id') || '')
+        isPublic = url.searchParams.get('public') === '1' || url.searchParams.get('public') === 'true'
       } catch {
         // ignore malformed query; a fresh channel invitation is still fine
       }
       if (channelId && !channels.has(channelId)) return json(res, 404, { detail: `unknown channel: ${channelId}` })
+      if (isPublic) {
+        try {
+          const publicBase = await ensureTunnel()
+          return json(res, 201, createInvitation(channelId, publicBase))
+        } catch (error) {
+          return json(res, 503, { detail: error instanceof Error ? error.message : String(error) })
+        }
+      }
       return json(res, 201, createInvitation(channelId))
     },
   }, 'a2a-channel: ')
@@ -653,6 +785,51 @@ export function installChannelHost(ctx, config) {
         restored_peers: channel.peers.size,
         verified: verifyChannelHistory(channel).ok,
       })
+    },
+  }, 'a2a-channel: ')
+
+  registerRoute({
+    kind: 'exact',
+    path: `${prefix}/admin/channels`,
+    handler: (req, res) => {
+      // Admin overview: every channel with its members and head hash. Used by
+      // the management UI (GET {prefix}/ui) and any host-native console.
+      if (req.method !== 'GET') return json(res, 405, { detail: 'method not allowed' })
+      if (!adminAuthorized(req, config)) return json(res, 401, { detail: 'channel admin authentication required' })
+      const list = [...channels.values()].map(channel => ({
+        channel_id: channel.id,
+        created_at: channel.createdAt,
+        history_size: channel.history.length,
+        head_hash: channel.history.length ? channel.history[channel.history.length - 1].hash : null,
+        peers: [...channel.peers.entries()].map(([peerId, peer]) => ({
+          peer_id: peerId,
+          cursor: peer.cursor,
+          caught_up: peer.cursor >= channel.history.length,
+          public_key: peer.public_key,
+          portable: peer.public_key !== undefined,
+        })),
+      }))
+      return json(res, 200, { channels: list })
+    },
+  }, 'a2a-channel: ')
+
+  registerRoute({
+    kind: 'exact',
+    path: `${prefix}/ui`,
+    handler: (req, res) => {
+      // Self-contained management page: list channels + members, mint invites
+      // (local or public), copy the join link. No external assets, no React —
+      // plain HTML/CSS/JS that talks to the documented HTTP endpoints, so it
+      // works from any browser and doubles as a live protocol demo.
+      if (req.method !== 'GET') return json(res, 405, { detail: 'method not allowed' })
+      if (!adminAuthorized(req, config)) return json(res, 401, { detail: 'channel admin authentication required' })
+      const html = managementPage(prefix, publicBaseUrl(ctx, config))
+      const content = Buffer.from(html, 'utf8')
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Length': content.length,
+      })
+      res.end(content)
     },
   }, 'a2a-channel: ')
 
